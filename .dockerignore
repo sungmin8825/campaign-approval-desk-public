@@ -1,0 +1,8 @@
+.git
+.claude
+.codex
+.agents
+.axhub
+node_modules
+.env
+.env.*
