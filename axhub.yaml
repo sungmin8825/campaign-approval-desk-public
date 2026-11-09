@@ -7,3 +7,5 @@ runtime:
 build:
   start: node server.js
   deploy_method: docker
+database:
+  engine: postgres
