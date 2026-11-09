@@ -90,7 +90,8 @@ function alternativeSets(input) {
     if (keys.length === 0) continue; // 기본 조합은 이미 계산
     const ctx = { assumptions: { ...input.assumptions }, contractOverride: null, policy: input.policy, overlays: input.overlays };
     combo.forEach((o) => o.apply(ctx));
-    sets.push({ keys, label: combo.filter((o) => o.keys.length).map((o) => o.label).join(' + '), ...ctx });
+    const conds = combo.filter((o) => o.keys.length).map((o) => o.label);
+    sets.push({ keys, conds, label: conds.join(' + '), ...ctx });
   }
   return sets;
 }
@@ -118,8 +119,9 @@ function routeAll(input) {
       const r = routePlan(plan, ctx(alt.windows, plan, set.policy || input.policy));
       const it = items[id];
       if (r.level !== it.base.level) {
-        if (it.alternatives.some((a) => a.level === r.level && a.keys.every((k) => set.keys.includes(k)))) continue;
-        it.alternatives.push({ key: set.keys.join('+'), keys: set.keys, value: set.label, level: r.level });
+        // 같은 결과를 내는 더 작은 조합(조건 = 가정+값)이 이미 있으면 중복. 값이 다르면 별개 의존이다.
+        if (it.alternatives.some((a) => a.level === r.level && a.conds.every((x) => set.conds.includes(x)))) continue;
+        it.alternatives.push({ key: set.keys.join('+'), keys: set.keys, conds: set.conds, value: set.label, level: r.level });
         for (const k of set.keys) if (!it.dependsOn.includes(k)) it.dependsOn.push(k);
         if (r.level > it.effective.level) {
           it.effective = {

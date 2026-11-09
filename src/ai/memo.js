@@ -136,8 +136,12 @@ function renderAiMemo(text, facts) {
   const rendered = text.replace(PH, (m, k) => {
     if (!F.has(k)) { unknown.push(`{{${k}}}`); return m; }
     keys.push(k);
-    return F.get(k).display;
+    // 값만 끼우면 다른 지표 이름에 붙여 허위 주장을 만들 수 있다 → 서버가 '이름 값'으로 함께 쓴다.
+    return `${F.get(k).label} ${F.get(k).display}`;
   });
+  // 치환 자리 뒤에 단위를 덧붙이면(예: {{windowMin}}억원) 값이 바뀌어 보인다 → 거부
+  const unit = text.match(/\}\}\s*(억|만|원|%|퍼센트|위|일|건|배)/);
+  if (unit) unknown.push(`단위 덧붙임 '${unit[1]}'`);
   // 남은 글에는 숫자가 없어야 한다(규칙 번호 R1~R15·자료 A05·기안/계약 ID 는 제외)
   const rest = text
     .replace(PH, ' ')
@@ -194,7 +198,7 @@ function parseLLM(text) {
 function prompt(itemId, facts, feedback) {
   const system = [
     '너는 Masil Commerce 결재 보조 AI 다. 결재권자가 읽을 판단 메모를 한국어로 쓴다.',
-    '규칙: 1) 숫자(금액·비율·순위·날짜)는 절대 직접 쓰지 않는다. 사실 목록의 값이 필요하면 {{키}} 로 적는다(예: 요청액 {{amount}}, 승인권자 {{authority}}). 서버가 값으로 바꾼다. 규칙 번호(R1~R15)와 기안·계약 ID 외의 숫자가 있으면 메모 전체가 거부된다.',
+    '규칙: 1) 숫자(금액·비율·순위·날짜)는 절대 직접 쓰지 않는다. 사실 목록의 값이 필요하면 {{키}} 로 적는다(예: "{{amount}} 기안은 {{authority}} 결재 대상"). 서버가 「이름 값」(예: {{amount}} → "요청액 ○○원")으로 바꾸니 지표 이름·단위를 따로 붙이지 않는다. 규칙 번호(R1~R15)와 기안·계약 ID 외의 숫자가 있으면 메모 전체가 거부된다.',
     '2) 필요 승인권자는 규칙 엔진이 정했다 — 바꾸거나 다른 권자를 권하지 않는다. 3) 새 숫자를 계산하거나 지어내지 않는다. 4) 마케팅 표본 성과는 비중·순위로만 말하고 회사 전체 금액으로 환산하지 않는다. 5) [가정]·미확인 항목은 그렇다고 밝힌다.',
     `6) 출력은 JSON 하나: {"recommendation": "${RECS.join('|')}", "memo": "4~7문장"}.`,
   ].join('\n');

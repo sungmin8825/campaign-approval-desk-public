@@ -141,7 +141,7 @@ function createApp({ store, baseline, ai = {} }) {
       const p = rec.payload;
       if (!p.ok || !p.event || (p.errors || []).length) return res.status(422).json({ error: '반영할 수 없는 해석이에요.', state: view(state, meta()) });
       if (events.length !== seq) return res.status(409).json({ error: '해석 뒤 다른 변경이 반영됐어요. 새 상태로 다시 해석해 주세요.', state: view(state, meta()) });
-      const r = await submitEvent({ store, ws, baseline, event: { type: p.event.type, actor: p.event.actor, payload: p.event.payload, requestKey: `parse-apply:${seq}`, sourceKind: '면접입력(AI 해석)' } });
+      const r = await submitEvent({ store, ws, baseline, expectedSeq: seq, event: { type: p.event.type, actor: p.event.actor, payload: p.event.payload, requestKey: `parse-apply:${seq}`, sourceKind: '면접입력(AI 해석)' } });
       if (!r.ok) return res.status(r.code).json({ error: r.error, state: view(r.state, meta()) });
       return res.json({ ok: true, seq: r.seq, state: view(r.state, meta()) });
     } catch (err) { return next(err); }

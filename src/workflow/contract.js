@@ -61,6 +61,14 @@ function applyDecision(state, entry, p) {
 function applyTaskUpdate(state, p) {
   const c = state.contract;
   if (!c.notice || p.taskId !== c.notice.taskId) return; // 대체된 옛 통보 작업은 효력 없음
+  if (p.action === 'cancel') {
+    // 보내지 않기로 한 통보 — 계약은 다시 결정할 수 있는 상태로(기한 안에 다시 정하지 않으면 자동 갱신)
+    if (c.status === 'notice_pending') c.status = 'pending';
+    c.log.push({ kind: 'notice_cancelled', no: c.notice.no, at: state.bizDate });
+    c.notice = null;
+    c.proposed = null;
+    return;
+  }
   if (p.action === 'sent') c.notice.sentAt = state.bizDate;
   if (p.action !== 'delivered') return;
   c.notice.deliveredAt = state.bizDate;

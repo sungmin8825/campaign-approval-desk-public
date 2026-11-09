@@ -5,7 +5,7 @@
   "description": "AX 인재전쟁 W02 인플루언서 계약·캠페인 집행 승인 운영 시스템",
   "scripts": {
     "start": "node server.js",
-    "test": "node --test"
+    "test": "node --test test/*.test.js"
   },
   "engines": {
     "node": ">=20"

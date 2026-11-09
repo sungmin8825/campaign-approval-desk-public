@@ -41,7 +41,7 @@ function contractFacts(state, r) {
     counter: c.counter || null,
     notice: c.notice ? [c.notice.no, c.notice.kind, c.notice.deliveredAt] : null,
     // 결정 근거가 되는 값 자체 — 회신 내용·지급 방식·성과가 바뀌면 새 판정
-    gaps: ['perfFee', 'feeSchedule', 'contractText'].map((g) => state.gapAnswers[g] || null),
+    gaps: ['perfFee', 'feeSchedule', 'contractText'].map((g) => (state.gapAnswers[g] ? state.gapAnswers[g].answer : null)),
     feeSchedule: [state.assumptions.feeSchedule, (state.assumptionStatus || {}).feeSchedule || null],
     perf: perf ? [perf.rankProfit, perf.rankRoas, Math.round(perf.profitAfterSpend)] : null,
   };

@@ -2,6 +2,7 @@
 const dates = require('../data/dates');
 const { computePerformance } = require('../engine/performance');
 const { routeAll } = require('../engine/routing');
+const { dueOf } = require('../engine/cash');
 const { DEFAULT_POLICY, DEFAULT_ASSUMPTIONS, AUTH } = require('../engine/policy');
 const { CONTRACT_ID, CONTRACT_FACTS } = require('./contract');
 const { judgeAll } = require('./judge');
@@ -181,8 +182,25 @@ const APPLY = {
         continue;
       }
       const unconfirmed = c.certainty === 'unconfirmed';
-      const favorable = (c.kind === 'terms_change' && c.toDays < c.fromDays)
-        || (c.kind === 'ar_shift' && state.raw.ar.some((r) => c.arIds.includes(r.ar_id) && c.toDate < r.due_date));
+      if (c.kind === 'ar_shift') {
+        const label = c.label || '[재전망] 매출채권 만기 변경';
+        if (!unconfirmed) {
+          // 확정 만기: 같은 채권의 이전 미확정 연기 시나리오는 해소된다.
+          state.scenarioOverlays = state.scenarioOverlays
+            .map((o) => (o.kind === 'ar_shift' ? { ...o, arIds: o.arIds.filter((id) => !c.arIds.includes(id)) } : o))
+            .filter((o) => o.kind !== 'ar_shift' || o.arIds.length > 0);
+          state.overlays.push({ ...c, label, source: c.source || 'finance', seq: e.seq });
+          continue;
+        }
+        // 미확정: 채권마다 현재(확정 반영) 만기와 비교 — 앞당김은 반영하지 않고(R13), 연기는 시나리오로(R14).
+        const rows = state.raw.ar.filter((r) => c.arIds.includes(r.ar_id));
+        const earlier = rows.filter((r) => c.toDate < dueOf(r, state.overlays)).map((r) => r.ar_id);
+        const later = rows.filter((r) => c.toDate > dueOf(r, state.overlays)).map((r) => r.ar_id);
+        if (earlier.length) state.rejected.push({ seq: e.seq, rule: 'R13', change: { ...c, arIds: earlier }, reason: '미확정 유리 정보(회수 앞당김)는 확정 전망에 넣지 않는다 — 확인되면 다시 입력' });
+        if (later.length) state.scenarioOverlays.push({ ...c, arIds: later, adverseOnly: true, label, source: c.source || 'finance', seq: e.seq });
+        continue;
+      }
+      const favorable = c.kind === 'terms_change' && c.toDays < c.fromDays;
       if (unconfirmed && favorable) {
         state.rejected.push({ seq: e.seq, rule: 'R13', change: c, reason: '미확정 유리 정보(회수 앞당김)는 확정 전망에 넣지 않는다 — 확인되면 다시 입력' });
         continue;

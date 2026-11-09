@@ -7,8 +7,12 @@ async function loadState({ store, ws, baseline }) {
   return { events, state: project(baseline, events) };
 }
 
-async function submitEvent({ store, ws, baseline, event, sourceKind = '면접입력' }) {
+async function submitEvent({ store, ws, baseline, event, sourceKind = '면접입력', expectedSeq = null }) {
   const { events, state } = await loadState({ store, ws, baseline });
+  // 미리보기(해석) 뒤 다른 사건이 끼었으면 반영하지 않는다 — 검증·저장 모두 같은 기준 seq 로(append 가 기준 seq 를 다시 확인)
+  if (expectedSeq != null && events.length !== expectedSeq) {
+    return { ok: false, code: 409, error: '해석 뒤 다른 변경이 반영됐어요. 새 상태로 다시 해석해 주세요.', state };
+  }
   const v = validateEvent(state, event);
   if (!v.ok) return { ok: false, code: v.code, error: v.message, state };
   const record = {

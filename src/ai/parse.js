@@ -49,6 +49,7 @@ function prompt(text, state) {
   const system = [
     '너는 Masil 운영 시스템의 사건 접수 보조 AI 다. 사람이 말한 상황을 사건 하나로 바꾼다.',
     '규칙: 1) 문장에 없는 금액·날짜·ID 를 지어내지 않는다. uncertain 은 사건에 필요한 값(ID·날짜·금액·대상)을 문장에서 특정할 수 없을 때만 true 로 하고, missing 에 무엇이 필요한지 적는다.',
+    '   missing 에는 사건 값을 정하거나 확정하는 데 필요한 정보만 적는다(정보를 낸 부서 추정 같은 것은 적지 않는다). missing 이 있으면 시스템은 확정값으로 반영하지 않는다.',
     '   면접관이 주는 조건("[가정]", "~라고 하자", "~로 바뀌었다")은 지금 이 작업 공간에 넣을 입력이다 — [가정] 표시만으로 uncertain 으로 두지 않는다.',
     '2) 정보 자체의 확정 여부는 uncertain 이 아니라 값으로 표시한다: "~라고 한다", "검토 중", "요청을 받았다", "~인 것 같다" 같은 미확정 정보는 재전망이면 certainty="unconfirmed", 가정 변경이면 confirmed=false.',
     '3) 그룹(Aurora) 지원·대여는 source="group_support" 로 그대로 적는다(시스템이 stand-alone 원칙으로 판단한다).',
@@ -64,7 +65,8 @@ function warningsFor(event) {
   const w = [];
   const p = event.payload || {};
   if (event.type === 'finance.reforecast') {
-    for (const c of p.changes || []) {
+    for (const c of Array.isArray(p.changes) ? p.changes : []) {
+      if (!c || typeof c !== 'object') continue;
       if (c.kind === 'inflow' && c.source === 'group_support') w.push('R13 그룹 지원 자금은 covenant 판정(stand-alone)에 넣지 않아요 — 기록만 하고 전망에는 반영되지 않아요.');
       if (c.kind === 'inflow' && c.certainty === 'unconfirmed') w.push('R13 미확정 유입은 확정 전망에 넣지 않아요 — 확인되면 다시 입력해 주세요.');
     }
@@ -76,10 +78,12 @@ function warningsFor(event) {
 
 // 불확실한 해석은 확정 사실로 반영하지 않는다: 가정·시나리오로 낮추거나, 사실을 닫는 사건이면 막는다.
 const CLOSES_FACT = new Set(['gap.answered', 'external.reply', 'plan.corrected', 'bundle.resubmitted', 'clock.advanced']);
-function downgradeUncertain(event) {
-  const p = event.payload || {};
+function downgradeUncertain(event, { uncertain, missing }) {
+  const p = event.payload && typeof event.payload === 'object' ? event.payload : {};
   const notes = [];
   const errors = [];
+  // 빠진 정보(missing)가 있으면 '확정'은 아니다 → 확정 표시만 낮춘다. 사실을 닫는 사건은 불확실할 때만 막는다.
+  if (!uncertain && missing.length === 0) return { notes, errors };
   if (event.type === 'assumption.changed' && p.confirmed !== false) {
     p.confirmed = false;
     notes.push('해석이 불확실해서 확인값이 아닌 [가정]으로 낮췄어요 — 확인되면 다시 입력해 주세요(R14 대안 유지).');
@@ -92,7 +96,8 @@ function downgradeUncertain(event) {
     p.resolved = false;
     notes.push('해석이 불확실해서 결의 전 정책안(시나리오)으로 낮췄어요.');
   }
-  if (CLOSES_FACT.has(event.type)) errors.push('해석이 불확실해서 이 사건(사실을 확정하는 입력)은 반영할 수 없어요 — 빠진 정보를 채워 다시 입력해 주세요.');
+  if (event.type === 'gap.answered' && !uncertain) errors.push('회신에 빠진 정보가 있어 정보 공백을 닫을 수 없어요 — 확인된 내용만 기록해 주세요.');
+  if (uncertain && CLOSES_FACT.has(event.type)) errors.push('해석이 불확실해서 이 사건(사실을 확정하는 입력)은 반영할 수 없어요 — 빠진 정보를 채워 다시 입력해 주세요.');
   return { notes, errors };
 }
 
@@ -121,7 +126,8 @@ async function parseEventText(text, state, { llm }) {
   }
   const event = { type: out.type, actor: out.actor, payload: normalize(out.type, payload), sourceKind: '면접입력(AI 해석)' };
   const uncertain = Boolean(out.uncertain);
-  const down = uncertain ? downgradeUncertain(event) : { notes: [], errors: [] };
+  const missing = Array.isArray(out.missing) ? out.missing.filter((m) => typeof m === 'string' && m.trim()) : [];
+  const down = downgradeUncertain(event, { uncertain, missing });
   const v = validateEvent(state, event);
   return {
     ok: true,
@@ -130,7 +136,7 @@ async function parseEventText(text, state, { llm }) {
     event,
     explanation: out.explanation,
     uncertain,
-    missing: out.missing || [],
+    missing,
     warnings: [...down.notes, ...warningsFor(event)],
     errors: [...down.errors, ...(v.ok ? [] : [v.message])],
   };

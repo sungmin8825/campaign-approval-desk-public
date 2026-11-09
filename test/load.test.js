@@ -45,3 +45,8 @@ test('원본 파일은 읽어도 바뀌지 않음 (T19)', () => {
   assert.equal(rawChecksum(), before);
   assert.match(before, /^[0-9a-f]{64}$/);
 });
+
+test('원본 자료는 받은 그대로 — SHA-256 이 제출 버전 기록과 같다', () => {
+  const { rawChecksum } = require('../src/data/load');
+  assert.equal(rawChecksum(), '08ca4a2baa94502cad1a86f52e11573ed3e559af853a1e5e13a46b6fa9f22998');
+});
