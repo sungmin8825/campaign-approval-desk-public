@@ -22,7 +22,7 @@ const PARSE_SCHEMA = {
 };
 
 const SHAPES = `사건 종류와 payload 모양(JSON):
-- finance.reforecast(재무 재전망): {"changes":[{"kind":"terms_change","channelId":"CH-03","fromDays":90,"toDays":120,"label":"..."}]} 또는 {"kind":"outflow"|"inflow","date":"YYYY-MM-DD","amountKrw":정수,"label":"...","source":"finance"|"operating"|"group_support","certainty":"confirmed"|"unconfirmed"}
+- finance.reforecast(재무 재전망): 항상 {"changes":[변경, ...]} 로 감싼다. 변경은 {"kind":"terms_change","channelId":"CH-03","fromDays":90,"toDays":120,"label":"..."} 또는 {"kind":"outflow"|"inflow","date":"YYYY-MM-DD","amountKrw":정수,"label":"...","source":"finance"|"operating"|"group_support","certainty":"confirmed"|"unconfirmed"}
 - external.reply(외부 회신): {"target":"CT-INF-001" 또는 "PLAN-nnn","reply":"accept"|"reject"|"counter"|"no_reply","terms":{"fixedFeeKrw":정수}(역제안일 때)}
 - plan.corrected(기안 정정): {"planId":"PLAN-nnn","settlement_date":"YYYY-MM-DD"?,"requested_budget_krw":정수?,"note":"..."}
 - policy.changed(정책 변경): {"key":"campaignItemLimit"|"campaignBundleLimit"|"contractLimit","value":정수,"resolved":true|false} — 이사회 결의가 명시된 경우만 resolved=true(그때 actor=group_ceo)
@@ -72,6 +72,17 @@ function warningsFor(event) {
   return w;
 }
 
+// 모델이 정해진 모양을 조금 벗어나도(예: 재전망 변경을 changes 로 감싸지 않음) 같은 뜻이면 바로잡는다.
+function normalize(type, payload) {
+  if (type === 'finance.reforecast' && payload && !Array.isArray(payload.changes) && payload.kind) {
+    return { changes: [payload] };
+  }
+  if (type === 'finance.reforecast' && payload && payload.changes && !Array.isArray(payload.changes) && typeof payload.changes === 'object') {
+    return { changes: [payload.changes] };
+  }
+  return payload;
+}
+
 async function parseEventText(text, state, { llm }) {
   if (!llm) return { ok: false, error: 'not_configured' };
   const r = await llm(prompt(text, state), { schema: PARSE_SCHEMA });
@@ -84,7 +95,7 @@ async function parseEventText(text, state, { llm }) {
   } catch (e) {
     return { ok: false, error: 'parse_failed', model: r.model };
   }
-  const event = { type: out.type, actor: out.actor, payload, sourceKind: '면접입력(AI 해석)' };
+  const event = { type: out.type, actor: out.actor, payload: normalize(out.type, payload), sourceKind: '면접입력(AI 해석)' };
   const v = validateEvent(state, event);
   return {
     ok: true,

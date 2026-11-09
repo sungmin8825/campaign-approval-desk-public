@@ -68,3 +68,15 @@ test('JSON 이 깨진 응답은 해석 실패로 처리', async () => {
   const r = await parseEventText('x', s, { llm });
   assert.equal(r.ok, false);
 });
+
+test('재전망 내용을 changes 로 감싸지 않은 응답도 정해진 모양으로 바로잡는다(운영 실측 사례)', async () => {
+  const llm = reply({
+    type: 'finance.reforecast', actor: 'masil_ceo',
+    payload_json: JSON.stringify({ kind: 'inflow', date: '2026-07-25', amountKrw: 1500000000, label: '그룹 운영자금 대여', source: 'group_support', certainty: 'unconfirmed' }),
+    explanation: '그룹 대여', uncertain: true, missing: [],
+  });
+  const r = await parseEventText('그룹에서 7월 25일에 15억을 빌려준대요', s, { llm });
+  assert.deepEqual(r.errors, []);
+  assert.equal(r.event.payload.changes.length, 1);
+  assert.ok(r.warnings.some((w) => w.includes('R13')));
+});
