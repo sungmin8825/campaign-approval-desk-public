@@ -76,21 +76,23 @@ function applyReply(state, e) {
   const c = state.contract;
   const p = e.payload;
   c.log.push({ kind: 'reply', reply: p.reply, terms: p.terms || null, at: state.bizDate, seq: e.seq });
-  if (p.reply === 'accept' && (c.status === 'negotiating' || (c.status === 'notice_pending' && c.notice && c.notice.kind === 'change'))) {
+  // 회신은 기한 안에 도달한 조건변경 통보(협상중)에만 효력이 있다.
+  if (c.status !== 'negotiating') return;
+  if (p.reply === 'accept') {
     c.status = 'changed_agreed';
     c.terms = { ...c.proposed };
   } else if (p.reply === 'reject' || p.reply === 'counter') {
-    if (c.status === 'negotiating' || c.status === 'notice_pending') {
-      c.status = 'effect_unknown'; // 결렬 — 계약 원문이 없어 효력 미확인, CEO 재상신
-      c.counter = p.reply === 'counter' ? p.terms : null;
-    }
+    c.status = 'effect_unknown'; // 결렬 — 계약 원문이 없어 효력 미확인, CEO 재상신
+    c.counter = p.reply === 'counter' ? p.terms : null;
   }
 }
 
 // 업무일이 하루 지날 때 계약 기한 규칙
 function onDay(state, day) {
   const c = state.contract;
-  if (day > CONTRACT_FACTS.noticeDeadline && ['received', 'pending', 'notice_pending'].includes(c.status)) {
+  // 상태 이름이 아니라 사실로 판정: 기한 안에 도달한 통보가 없으면 자동 갱신(체결로 간주).
+  const deliveredInTime = c.notice && c.notice.deliveredAt && c.notice.deliveredAt <= CONTRACT_FACTS.noticeDeadline;
+  if (day > CONTRACT_FACTS.noticeDeadline && !deliveredInTime && !['renewed', 'changed_agreed', 'auto_renewed'].includes(c.status)) {
     c.status = 'auto_renewed'; // 미통보 자동 갱신 = 체결(권한 미경유)
     c.flags.unauthorized = true;
     c.log.push({ kind: 'auto_renewed', at: day });

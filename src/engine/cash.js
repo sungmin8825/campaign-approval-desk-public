@@ -18,13 +18,13 @@ function simulateCash(raw, { assumptions, overlays = [] }) {
   const overdue = assumptions.overdue;
 
   for (const r of raw.ar) {
-    let due = r.due_date;
+    // 결제조건 변경은 사건 순서대로 행의 '현재 조건'에 적용한다(90→45→90 이면 원래대로).
+    // 이미 바뀐 조건이 반영된 행은 다시 옮기지 않는다(LC-0001 MAR-0004~0006 은 이미 90일).
+    let days = dates.diffDays(r.due_date, r.invoice_date);
     for (const t of termsChanges) {
-      // 이미 바뀐 조건이 반영된 행은 다시 옮기지 않는다(LC-0001 MAR-0004~0006 은 이미 90일).
-      if (r.channel_id === t.channelId && dates.diffDays(r.due_date, r.invoice_date) === t.fromDays) {
-        due = dates.addDays(r.invoice_date, t.toDays);
-      }
+      if (r.channel_id === t.channelId && days === t.fromDays) days = t.toDays;
     }
+    const due = dates.addDays(r.invoice_date, days);
     if (due < HORIZON.start) {
       if (overdue === 'all_at_start') add(HORIZON.start, r.outstanding_krw, `연체 채권 ${r.ar_id}`, 'fin_ar_aging_ms');
       continue;

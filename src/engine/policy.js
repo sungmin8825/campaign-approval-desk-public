@@ -41,6 +41,16 @@ const ASSUMPTION_INFO = {
     owner: 'contract_mgr',
     values: { monthly_after: '월할 후지급(월말)', quarterly_prepay: '분기 선지급(9/1)', annual_prepay: '연 선지급(9/1)' },
   },
+  contractOutcome: {
+    label: '전속계약 결과(갱신 여부)',
+    owner: 'contract_mgr',
+    values: { renewed: '갱신', not_renewed: '종료' },
+  },
+  policy: {
+    label: '결의 전 정책 변경안',
+    owner: 'group_ceo',
+    values: {},
+  },
   costFeeBase: {
     label: '채널 수수료 기준',
     owner: 'finance',

@@ -13,6 +13,7 @@ const CONTRACT_DECISIONS = new Set(['renew', 'change', 'terminate', 'hold']);
 const GAP_IDS = new Set(['feeSchedule', 'perfFee', 'contractText', 'noticeEvidence', 'bundleId', 'scheduleMismatch', 'overdue', 'costAssumptions', 'lcTerms']);
 
 const fail = (code, message) => ({ ok: false, code, message });
+const has = (obj, k) => typeof k === 'string' && Object.prototype.hasOwnProperty.call(obj, k);
 const ok = { ok: true };
 const isPosInt = (v) => Number.isInteger(v) && v > 0;
 const isDate = (v) => dates.isIsoDate(v) && v >= '2026-01-01' && v <= '2027-12-31';
@@ -20,7 +21,7 @@ const isDate = (v) => dates.isIsoDate(v) && v >= '2026-01-01' && v <= '2027-12-3
 function validateDecision(state, e) {
   const p = e.payload;
   const isContract = p.itemId === CONTRACT_ID;
-  if (!isContract && !state.plans[p.itemId]) return fail(422, `없는 대상: ${p.itemId}`);
+  if (!isContract && !has(state.plans, p.itemId)) return fail(422, `없는 대상: ${p.itemId}`);
   if (!(e.actor in AUTH)) return fail(403, `${e.actor} 역할은 결재 권한이 없어요.`);
   const allowed = isContract ? CONTRACT_DECISIONS : PLAN_DECISIONS;
   if (!allowed.has(p.decision)) return fail(422, `허용되지 않은 결정: ${p.decision}`);
@@ -38,8 +39,11 @@ function validateDecision(state, e) {
     return ok;
   }
   const plan = state.plans[p.itemId];
-  const reopen = (plan.status === 'approved' || plan.status === 'conditional') && plan.flags.elevate;
+  const reopen = ['approved', 'conditional', 'confirmed', 'auto_confirmed'].includes(plan.status) && plan.flags.elevate;
   if (!['pending', 'hold'].includes(plan.status) && !reopen) return fail(409, `이 기안은 이미 '${plan.status}' 상태예요.`);
+  if (reopen && ['confirmed', 'auto_confirmed'].includes(plan.status) && !['approve', 'hold'].includes(p.decision)) {
+    return fail(409, '이미 확정된 건(철회 불가)이라 상위 추가 승인 또는 보류(집행 동결 유지)만 할 수 있어요.');
+  }
   if (p.decision === 'conditional' && !(p.conditions && p.conditions.trim())) return fail(422, '조건부 승인에는 조건이 필요해요.');
   return ok;
 }
@@ -57,7 +61,7 @@ function validateEvent(state, e) {
       if (p.to > HORIZON.end) return fail(422, `업무일은 ${HORIZON.end} 까지예요.`);
       return ok;
     case 'plan.corrected': {
-      if (!state.plans[p.planId]) return fail(422, `없는 기안: ${p.planId}`);
+      if (!has(state.plans, p.planId)) return fail(422, `없는 기안: ${p.planId}`);
       if (p.settlement_date === undefined && p.requested_budget_krw === undefined) return fail(422, '바꿀 값이 없어요.');
       if (p.settlement_date !== undefined && !isDate(p.settlement_date)) return fail(422, '날짜 형식은 YYYY-MM-DD 예요.');
       if (p.requested_budget_krw !== undefined && !isPosInt(p.requested_budget_krw)) return fail(422, '금액은 양의 정수(원)예요.');
@@ -66,8 +70,8 @@ function validateEvent(state, e) {
     case 'bundle.resubmitted': {
       if (!Array.isArray(p.items) || p.items.length === 0) return fail(422, '재상신할 기안이 없어요.');
       for (const it of p.items) {
+        if (!has(state.plans, it.planId)) return fail(422, `없는 기안: ${it.planId}`);
         const plan = state.plans[it.planId];
-        if (!plan) return fail(422, `없는 기안: ${it.planId}`);
         if (!['pending', 'hold', 'rejected'].includes(plan.status)) return fail(409, `${it.planId} 는 '${plan.status}' 라 재상신할 수 없어요.`);
         if (it.requested_budget_krw !== undefined && !isPosInt(it.requested_budget_krw)) return fail(422, '금액은 양의 정수(원)예요.');
       }
@@ -89,7 +93,10 @@ function validateEvent(state, e) {
       return ok;
     }
     case 'external.reply':
-      if (p.target !== CONTRACT_ID && !state.plans[p.target]) return fail(422, `없는 대상: ${p.target}`);
+      if (p.target !== CONTRACT_ID && !has(state.plans, p.target)) return fail(422, `없는 대상: ${p.target}`);
+      if (p.target === CONTRACT_ID && state.contract.status !== 'negotiating') {
+        return fail(409, '조건변경 통보가 기한 안에 도달한 뒤(협상중)에만 에이전시 회신을 반영할 수 있어요. 먼저 통보 도달을 확인해 주세요.');
+      }
       if (!['accept', 'reject', 'counter', 'no_reply'].includes(p.reply)) return fail(422, `알 수 없는 회신: ${p.reply}`);
       if (p.reply === 'counter' && !isPosInt(p.terms && p.terms.fixedFeeKrw) && p.target === CONTRACT_ID) return fail(422, '역제안 고정 피가 필요해요.');
       return ok;
@@ -102,19 +109,23 @@ function validateEvent(state, e) {
       if (typeof p.shippingPctDelta !== 'number' || Math.abs(p.shippingPctDelta) > 300) return fail(422, '배송비 변화율(%)이 필요해요.');
       return ok;
     case 'policy.changed':
-      if (!(p.key in DEFAULT_POLICY)) return fail(422, `알 수 없는 정책: ${p.key}`);
+      if (!has(DEFAULT_POLICY, p.key)) return fail(422, `알 수 없는 정책: ${p.key}`);
       if (!isPosInt(p.value)) return fail(422, '정책 값은 양의 정수(원)예요.');
+      if (p.resolved && e.actor !== 'group_ceo') return fail(403, '승인 한도 변경 결의는 그룹 CEO/이사회만 할 수 있어요.');
       return ok;
     case 'assumption.changed':
-      if (!(p.key in ALTERNATIVES)) return fail(422, `알 수 없는 가정: ${p.key}`);
+      if (!has(ALTERNATIVES, p.key)) return fail(422, `알 수 없는 가정: ${p.key}`);
       if (!ALTERNATIVES[p.key].includes(p.value)) return fail(422, `허용되지 않은 값: ${p.value}`);
       return ok;
     case 'gap.answered':
       if (!GAP_IDS.has(p.gapId)) return fail(422, `알 수 없는 공백: ${p.gapId}`);
       if (typeof p.answer !== 'string' || !p.answer.trim()) return fail(422, '회신 내용이 필요해요.');
+      if ((p.gapId === 'overdue' || p.gapId === 'feeSchedule') && !ALTERNATIVES[p.gapId].includes(p.value)) {
+        return fail(422, `계산에 쓰이는 회신이라 값을 골라야 해요(${ALTERNATIVES[p.gapId].join(', ')}).`);
+      }
       return ok;
     case 'opinion.added':
-      if (p.itemId !== CONTRACT_ID && !state.plans[p.itemId]) return fail(422, `없는 대상: ${p.itemId}`);
+      if (p.itemId !== CONTRACT_ID && !has(state.plans, p.itemId)) return fail(422, `없는 대상: ${p.itemId}`);
       if (typeof p.text !== 'string' || !p.text.trim()) return fail(422, '의견 내용이 필요해요.');
       return ok;
     case 'task.updated':

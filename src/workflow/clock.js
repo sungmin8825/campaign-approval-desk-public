@@ -29,7 +29,7 @@ function onDayPlans(state, day) {
       } else {
         plan.status = 'auto_confirmed';
         plan.flags.unauthorized = true; // 필요한 권한을 거치지 않은 확정
-        if (inWindow(windows, plan.settlement_date)) plan.flags.violation = true; // 하회 구간 무승인 약정
+        if (inWindow(windows, dates.nextBusinessDay(plan.settlement_date))) plan.flags.violation = true; // 하회 구간 무승인 약정
       }
       plan.log.push({ kind: 'deadline', at: day, result: plan.status });
     }

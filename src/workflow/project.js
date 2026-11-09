@@ -1,4 +1,5 @@
 // 사건 재생 → 현재 상태. 순수 함수: 같은 사건이면 같은 상태, DB 에 쓰지 않는다.
+const dates = require('../data/dates');
 const { computePerformance } = require('../engine/performance');
 const { routeAll } = require('../engine/routing');
 const { DEFAULT_POLICY, DEFAULT_ASSUMPTIONS, AUTH } = require('../engine/policy');
@@ -29,6 +30,7 @@ function initialState(baseline) {
     seq: 0,
     bizDate: '2026-07-01',
     policy: { ...DEFAULT_POLICY },
+    policyScenario: {},
     assumptions: { ...DEFAULT_ASSUMPTIONS },
     assumptionStatus: {},
     overlays: [],
@@ -71,6 +73,7 @@ function recompute(state) {
     assumptionStatus: state.assumptionStatus,
     overlays: state.overlays,
     policy: state.policy,
+    policyScenario: state.policyScenario,
   });
   state.route = route;
   const before = state.judgments;
@@ -80,8 +83,10 @@ function recompute(state) {
     if (!before[id] || before[id].version === j.version) continue;
     const item = id === CONTRACT_ID ? state.contract : state.plans[id];
     item.flags.stale = true;
-    const top = Math.max(-1, ...(item.approvals || []).map((a) => a.level));
-    if (id !== CONTRACT_ID && ['approved', 'conditional'].includes(item.status) && top < j.effective.level) {
+    // 보류·거절은 승인이 아니다 — 실제 승인·조건부 승인만 권한 충족으로 센다(R12).
+    const top = Math.max(-1, ...(item.approvals || []).filter((a) => a.decision === 'approve' || a.decision === 'conditional').map((a) => a.level));
+    const notExecuted = id !== CONTRACT_ID && dates.nextBusinessDay(item.settlement_date) >= state.bizDate;
+    if (id !== CONTRACT_ID && ['approved', 'conditional', 'confirmed', 'auto_confirmed'].includes(item.status) && notExecuted && top < j.effective.level) {
       item.flags.elevate = true;
       item.flags.frozen = true;
     }
@@ -97,7 +102,12 @@ const APPLY = {
     const plan = state.plans[p.itemId];
     plan.approvals.push(entry);
     plan.flags.stale = false;
-    if (p.decision === 'approve') {
+    if (p.decision === 'approve' && ['confirmed', 'auto_confirmed'].includes(plan.status)) {
+      // 이미 확정된 건의 상위 추가 승인: 확정 상태는 유지하고 집행 동결만 푼다.
+      plan.flags.elevate = false;
+      plan.flags.frozen = false;
+      plan.flags.blocked = false;
+    } else if (p.decision === 'approve') {
       plan.status = 'approved';
       plan.flags.elevate = false;
       plan.flags.frozen = false;
@@ -177,7 +187,9 @@ const APPLY = {
     state.perfAdjustments.push({ country: e.payload.country, shippingPctDelta: e.payload.shippingPctDelta, seq: e.seq });
   },
   'policy.changed'(state, e) {
-    state.policy[e.payload.key] = e.payload.value;
+    // 그룹 CEO/이사회 결의로 표시된 변경만 기준 정책을 바꾼다. 그 밖에는 시나리오(높은 쪽으로만 반영).
+    if (e.payload.resolved) state.policy[e.payload.key] = e.payload.value;
+    else state.policyScenario[e.payload.key] = e.payload.value;
   },
   'assumption.changed'(state, e) {
     state.assumptions[e.payload.key] = e.payload.value;

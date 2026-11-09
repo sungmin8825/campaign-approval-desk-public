@@ -78,9 +78,9 @@ test('초기화 → 새 작업 공간, 처음 상태', async () => {
 test('상태 요약: 권한별 결재 대기·가정 의존·정보 공백 수', async () => {
   await withServer(async (base) => {
     const { body } = await getState(base);
-    assert.equal(body.counts.pendingByLevel[2], 15); // 기안 14 + 전속계약 1
-    assert.equal(body.counts.pendingByLevel[1], 11);
-    assert.equal(body.counts.dependent, 2);
+    assert.equal(body.counts.pendingByLevel[2], 17); // 기안 16(R14 보수 상신 포함) + 전속계약 1
+    assert.equal(body.counts.pendingByLevel[1], 9);
+    assert.equal(body.counts.dependent, 4);
     assert.equal(body.counts.openGaps, 9);
     assert.ok(body.perf.find((x) => x.id === 'INF-001').rankProfit === 10);
   });

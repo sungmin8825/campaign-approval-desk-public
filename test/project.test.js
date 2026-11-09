@@ -23,7 +23,7 @@ test('사건이 없으면 기안 25건 결재대기, 업무일 7/1, 계약 통�
   assert.equal(s.bizDate, '2026-07-01');
   assert.equal(s.contract.status, 'received');
   assert.equal(s.bundles['BND-원안'].total, 180803272);
-  assert.deepEqual(countLevels(s), { 0: 0, 1: 11, 2: 14 });
+  assert.deepEqual(countLevels(s), { 0: 0, 1: 9, 2: 16 });
 });
 
 test('R12 권한이 낮은 역할의 승인은 403, 상위 권한은 승인', () => {
