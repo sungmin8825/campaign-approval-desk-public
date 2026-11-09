@@ -127,7 +127,10 @@ function createApp({ store, baseline, ai = {} }) {
   });
 
   app.use('/api', api);
-  app.use(express.static(path.join(__dirname, '..', '..', 'public')));
+  // 배포 뒤 브라우저가 옛 화면(app.js)을 캐시해 쓰지 않도록 매번 서버에 확인(ETag 로 바뀐 것만 내려받음).
+  app.use(express.static(path.join(__dirname, '..', '..', 'public'), {
+    setHeaders: (res) => res.setHeader('Cache-Control', 'no-cache'),
+  }));
   // eslint-disable-next-line no-unused-vars
   app.use((err, req, res, next) => {
     console.error(err);
