@@ -104,3 +104,20 @@ test('R3-10 같은 회신을 다시 기록해도 계약 판정은 그대로', ()
   const b = run([g, g]);
   assert.equal(b.judgments['CT-INF-001'].version, a.judgments['CT-INF-001'].version);
 });
+
+test('R3-3 운영 확인: 이름을 이미 쓴 자리는 이름을 반복하지 않고, 단위가 아닌 낱말(위임)은 거부하지 않는다', async () => {
+  const s = run([]);
+  const m = await generateMemo(s, 'PLAN-001', { llm: fake({ recommendation: 'reject', memo: '요청액 {{amount}} 건은 {{authority}} 위임 범위 밖이다.' }) });
+  assert.equal(m.mode, 'ai');
+  assert.match(m.text, /^요청액 18,962,703원 건은/);
+});
+
+test('R3-3 운영 확인: 다시 쓰게 할 때 쓸 수 있는 키 목록을 알려 준다', async () => {
+  const prompts = [];
+  const llm = async (msgs) => { prompts.push(msgs[1].content); return { ok: true, model: 'f', text: JSON.stringify({ recommendation: 'hold', memo: '{{inVindow}} 이다.' }) }; };
+  const m = await generateMemo(run([]), 'PLAN-001', { llm });
+  assert.equal(m.mode, 'template');
+  assert.match(prompts[0], /쓸 수 있는 키: .*inWindow/);
+  assert.match(prompts[1], /\{\{inVindow\}\}/);
+  assert.equal(m.aiRejected.history.length, 2);
+});

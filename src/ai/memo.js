@@ -133,14 +133,17 @@ function renderAiMemo(text, facts) {
   const F = new Map(facts.map((f) => [f.key, f]));
   const unknown = [];
   const keys = [];
-  const rendered = text.replace(PH, (m, k) => {
+  const rendered = text.replace(PH, (m, k, offset) => {
     if (!F.has(k)) { unknown.push(`{{${k}}}`); return m; }
     keys.push(k);
+    const f = F.get(k);
     // 값만 끼우면 다른 지표 이름에 붙여 허위 주장을 만들 수 있다 → 서버가 '이름 값'으로 함께 쓴다.
-    return `${F.get(k).label} ${F.get(k).display}`;
+    // 바로 앞에 같은 이름을 이미 썼으면(요청액 {{amount}}) 이름은 반복하지 않는다.
+    const before = text.slice(Math.max(0, offset - 16), offset);
+    return before.includes(f.label) ? f.display : `${f.label} ${f.display}`;
   });
-  // 치환 자리 뒤에 단위를 덧붙이면(예: {{windowMin}}억원) 값이 바뀌어 보인다 → 거부
-  const unit = text.match(/\}\}\s*(억|만|원|%|퍼센트|위|일|건|배)/);
+  // 치환 자리 뒤에 크기 단위를 덧붙이면(예: {{windowMin}}억원) 값이 달라 보인다 → 거부
+  const unit = text.match(/\}\}\s*(억|만|천|조|%|퍼센트)/);
   if (unit) unknown.push(`단위 덧붙임 '${unit[1]}'`);
   // 남은 글에는 숫자가 없어야 한다(규칙 번호 R1~R15·자료 A05·기안/계약 ID 는 제외)
   const rest = text
@@ -202,7 +205,8 @@ function prompt(itemId, facts, feedback) {
     '2) 필요 승인권자는 규칙 엔진이 정했다 — 바꾸거나 다른 권자를 권하지 않는다. 3) 새 숫자를 계산하거나 지어내지 않는다. 4) 마케팅 표본 성과는 비중·순위로만 말하고 회사 전체 금액으로 환산하지 않는다. 5) [가정]·미확인 항목은 그렇다고 밝힌다.',
     `6) 출력은 JSON 하나: {"recommendation": "${RECS.join('|')}", "memo": "4~7문장"}.`,
   ].join('\n');
-  const user = `대상: ${itemId}\n사실 목록(키 | 이름 | 값 | 출처):\n${facts.map((f) => `${f.key} | ${f.label} | ${f.display} | ${f.source}`).join('\n')}${feedback ? `\n\n직전 메모가 거부됐다(직접 쓴 숫자 또는 없는 키: ${feedback.join(', ')}). 숫자는 쓰지 말고 {{키}} 만 써서 다시 써라.` : ''}`;
+  const keyList = facts.map((f) => f.key).join(', ');
+  const user = `대상: ${itemId}\n사실 목록(키 | 이름 | 값 | 출처):\n${facts.map((f) => `${f.key} | ${f.label} | ${f.display} | ${f.source}`).join('\n')}\n\n쓸 수 있는 키: ${keyList} (철자 그대로, 이 밖의 키는 거부된다)${feedback ? `\n\n직전 메모가 거부됐다(직접 쓴 숫자·없는 키·덧붙인 단위: ${feedback.join(', ')}). 숫자는 쓰지 말고 위 키만 {{키}} 로 써서 다시 써라.` : ''}`;
   return [{ role: 'system', content: system }, { role: 'user', content: user }];
 }
 
@@ -222,7 +226,7 @@ async function generateMemo(state, itemId, { llm }) {
       if (check.ok) {
         return { ...base, mode: 'ai', model: r.model, recommendation: parsed.recommendation, recommendationLabel: REC_LABEL[parsed.recommendation], text: check.text, rawText: parsed.memo, keysUsed: check.keys, valid: true, attempts: attempt };
       }
-      aiRejected = { unknown: check.unknown, model: r.model, attempt };
+      aiRejected = { unknown: check.unknown, model: r.model, attempt, history: [...((aiRejected && aiRejected.history) || []), { attempt, unknown: check.unknown }] };
       feedback = check.unknown;
     }
   }
