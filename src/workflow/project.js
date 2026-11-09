@@ -6,7 +6,7 @@ const { CONTRACT_ID, CONTRACT_FACTS } = require('./contract');
 const { judgeAll } = require('./judge');
 const contractFlow = require('./contract');
 const clock = require('./clock');
-const { deriveTasks } = require('./tasks');
+const { deriveTasks, deriveGaps, deriveWarnings } = require('./tasks');
 
 const BUNDLE_ID = 'BND-원안';
 
@@ -211,16 +211,22 @@ const APPLY = {
   },
 };
 
+function derive(state) {
+  state.gaps = deriveGaps(state);
+  state.tasks = deriveTasks(state);
+  state.warnings = deriveWarnings(state);
+}
+
 function project(baseline, events) {
   const state = initialState(baseline);
   recompute(state);
-  state.tasks = deriveTasks(state);
+  derive(state);
   for (const e of events) {
     state.seq = e.seq;
     APPLY[e.type](state, e);
     refreshPerf(state, baseline);
     recompute(state);
-    state.tasks = deriveTasks(state);
+    derive(state);
     state.history.push({ seq: e.seq, bizDate: state.bizDate, kind: 'event', type: e.type, actor: e.actor, sourceKind: e.sourceKind || null });
   }
   return state;
