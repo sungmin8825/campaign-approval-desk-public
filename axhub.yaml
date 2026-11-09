@@ -1,0 +1,9 @@
+version: axhub/v1
+name: campaign-approval-desk
+metadata:
+  name: 캠페인 승인 데스크
+runtime:
+  health_path: /healthz
+build:
+  start: node server.js
+  deploy_method: docker
