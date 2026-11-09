@@ -56,15 +56,17 @@ function previewImpact(baseline, events, candidate) {
   // 입력이 건드리는 가정 — 이미 그 가정 때문에 높은 쪽으로 올라가 있는 건은 '변화 없음'이 아니라 '이미 보수 반영'
   const p = candidate.payload || {};
   const touched = ['assumption.changed', 'gap.answered'].includes(candidate.type) ? [p.key || p.gapId] : null;
+  // 전망·가정에 닿는 입력에만 보여 준다(의견·업무일 진행 등에는 목록을 붙이지 않음)
+  const forecastInput = ['assumption.changed', 'gap.answered', 'finance.reforecast', 'policy.changed', 'plan.corrected', 'bundle.resubmitted'].includes(candidate.type);
   const related = (keys) => !touched || keys.some((k) => touched.includes(k) || (touched.includes('feeSchedule') && k === 'contractOutcome'));
-  const alreadyConservative = Object.entries(after.judgments)
+  const alreadyConservative = !forecastInput ? [] : Object.entries(after.judgments)
     .filter(([id, j]) => j.effective.level > j.base.level && related(j.dependsOn) && !changed.some((c) => c.id === id))
     .map(([id, j]) => ({ id, base: j.base.level, effective: j.effective.level, dependsOn: j.dependsOn }));
   const sig = (ws) => ws.map((w) => `${w.start}~${w.end}`).join(',');
   const baseSig = sig(after.route.windows);
   const seen = new Set();
   const scenarios = [];
-  for (const a of after.route.alternatives || []) {
+  for (const a of forecastInput ? after.route.alternatives || [] : []) {
     const s = sig(a.windows);
     if (s === baseSig || seen.has(s) || !related(a.key.split('+'))) continue;
     seen.add(s);

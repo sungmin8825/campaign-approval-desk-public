@@ -146,3 +146,16 @@ test('G07 미리보기: 이미 보수 상신 중인 건과 가정 시나리오�
   assert.ok(pv.alreadyConservative.some((x) => x.id === 'PLAN-018'));
   assert.ok(pv.scenarios.some((sc) => sc.windows.some((w) => w.start === '2026-09-01')));
 });
+
+test('리허설2 미리보기: 전망과 무관한 입력(의견)에는 보수 상신·시나리오 목록을 붙이지 않는다', () => {
+  const pv = previewImpact(B, [], { type: 'opinion.added', actor: 'marketing', payload: { itemId: 'PLAN-001', text: '의견' }, requestKey: 'p' });
+  assert.deepEqual(pv.alreadyConservative, []);
+  assert.deepEqual(pv.scenarios, []);
+});
+
+test('리허설2 해석 지침: 면접 조건([가정])은 불확실이 아니고, 확정 여부는 certainty·confirmed 로', async () => {
+  let sys = '';
+  await parseEventText('PLAN-007 집행일을 [가정] 2026-07-28로', run([]), { llm: async (m) => { sys = m[0].content; return { ok: true, model: 'f', text: JSON.stringify({ type: 'opinion.added', actor: 'marketing', payload_json: JSON.stringify({ itemId: 'PLAN-007', text: 'x' }), explanation: 'x', uncertain: false, missing: [] }) }; } });
+  assert.match(sys, /\[가정\]/);
+  assert.match(sys, /uncertain 은 .*특정할 수 없을 때만/);
+});

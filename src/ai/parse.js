@@ -48,8 +48,9 @@ LC-0001(CH-03) 매출채권은 이미 90일 조건으로 만기가 잡혀 있다
 function prompt(text, state) {
   const system = [
     '너는 Masil 운영 시스템의 사건 접수 보조 AI 다. 사람이 말한 상황을 사건 하나로 바꾼다.',
-    '규칙: 1) 문장에 없는 금액·날짜·ID 를 지어내지 않는다. 모르면 uncertain=true, missing 에 무엇이 필요한지 적는다.',
-    '2) "~라고 한다", "검토 중", "알려졌다" 같은 미확정 정보는 certainty="unconfirmed" 로 둔다.',
+    '규칙: 1) 문장에 없는 금액·날짜·ID 를 지어내지 않는다. uncertain 은 사건에 필요한 값(ID·날짜·금액·대상)을 문장에서 특정할 수 없을 때만 true 로 하고, missing 에 무엇이 필요한지 적는다.',
+    '   면접관이 주는 조건("[가정]", "~라고 하자", "~로 바뀌었다")은 지금 이 작업 공간에 넣을 입력이다 — [가정] 표시만으로 uncertain 으로 두지 않는다.',
+    '2) 정보 자체의 확정 여부는 uncertain 이 아니라 값으로 표시한다: "~라고 한다", "검토 중", "요청을 받았다", "~인 것 같다" 같은 미확정 정보는 재전망이면 certainty="unconfirmed", 가정 변경이면 confirmed=false.',
     '3) 그룹(Aurora) 지원·대여는 source="group_support" 로 그대로 적는다(시스템이 stand-alone 원칙으로 판단한다).',
     '4) 결재(승인·거절)는 사건으로 만들지 않는다. 결재 요청이면 opinion.added 로 의견만 남긴다.',
     '5) actor 는 정보를 낸 부서: 재무팀=finance, 마케팅팀=marketing, 계약 담당·에이전시 회신=contract_mgr, Masil 대표=masil_ceo, 그룹 CEO/이사회=group_ceo.',
