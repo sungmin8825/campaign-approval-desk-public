@@ -17,8 +17,10 @@ function planFacts(state, id, r) {
     bundleTotal: state.bundles[p.bundleId].total,
     base: r.base.level,
     effective: r.effective.level,
-    rules: r.effective.reasons.map((x) => x.text),
+    // 문구(구간 날짜 범위)는 넣지 않는다 — 구간 끝이 바뀌어도 이 건이 여전히 안에 있으면 같은 판정이다.
+    rules: r.effective.reasons.map((x) => x.rule),
     dependsOn: r.dependsOn,
+    alternatives: r.alternatives.map((a) => `${a.key}=${a.value}:${a.level}`),
     contract: inf === state.contractFacts.influencerId ? state.contract.status : null,
     perf: perf ? [perf.rankProfit, perf.rankRoas, Math.round(perf.profitAfterSpend)] : null,
   };
@@ -28,7 +30,7 @@ function contractFacts(state, r) {
   return {
     base: r.base.level,
     effective: r.effective.level,
-    rules: r.effective.reasons.map((x) => x.text),
+    rules: r.effective.reasons.map((x) => x.rule),
     status: state.contract.status,
     terms: state.contract.terms,
     gaps: ['perfFee', 'feeSchedule', 'contractText'].map((g) => (state.gapAnswers[g] ? 'answered' : 'open')),
