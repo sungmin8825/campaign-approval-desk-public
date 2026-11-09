@@ -211,7 +211,7 @@
   function memoBlock(item) {
     const m = item.memo;
     const body = m
-      ? `<div class="memo">${esc(m.text)}</div><div class="muted">${m.mode === 'ai' ? `<span class="b ai">AI</span> ${esc(m.model || '')}` : '<span class="b warn">템플릿</span>'} · 권고 <b>${esc(m.recommendation)}</b> · 숫자 검증 ${m.valid ? '<span class="b ok">통과</span>' : '<span class="b bad">실패 → 템플릿 대체</span>'} · 판정 버전 ${m.judgmentVersion}</div>`
+      ? `<div class="memo">${esc(m.text)}</div><div class="muted">${m.mode === 'ai' ? `<span class="b ai">AI</span> ${esc(m.model || '')}` : '<span class="b warn">템플릿(규칙 기반)</span>'} · 권고 <b>${esc(m.recommendationLabel || m.recommendation)}</b> · 숫자 검증 ${m.valid ? '<span class="b ok">통과</span>' : '<span class="b bad">실패</span>'}${m.aiRejected ? ` · <span class="b bad">AI 메모 폐기: 사실에 없는 숫자 ${esc(m.aiRejected.unknown.join(', '))}</span>` : ''}${m.aiError ? ` · <span class="b warn">AI 호출 실패(${esc(m.aiError)})</span>` : ''} · 판정 버전 ${m.judgmentVersion}</div>`
       : '<p class="muted">이 판정 버전의 메모가 아직 없어요.</p>';
     return `<h3>AI 판단 메모 <span class="b ai">AI</span></h3>${body}<div class="actions"><button class="ghost" data-act="memo" data-id="${esc(item.id)}">${m ? '다시 생성' : 'AI 판단 메모 만들기'}</button></div><p class="muted">AI 는 설명·권고만 합니다. 승인권자와 숫자는 규칙 엔진이 정하고, 결재는 사람이 합니다.</p>`;
   }

@@ -85,3 +85,20 @@ test('상태 요약: 권한별 결재 대기·가정 의존·정보 공백 수',
     assert.ok(body.perf.find((x) => x.id === 'INF-001').rankProfit === 10);
   });
 });
+
+test('AI 판단 메모 생성 → ai.memo 사건 기록, 현재 판정 버전에 붙음(AI 미연결이면 템플릿)', async () => {
+  await withServer(async (base) => {
+    const a = await getState(base);
+    const plan = a.body.plans.find((p) => p.id === 'PLAN-001');
+    const res = await post(base, a.cookie, '/api/items/PLAN-001/memo', { judgmentVersion: plan.judgment.version, requestKey: 'memo-1' });
+    assert.equal(res.r.status, 200);
+    const memo = res.body.state.plans.find((p) => p.id === 'PLAN-001').memo;
+    assert.equal(memo.mode, 'template');
+    assert.equal(memo.valid, true);
+    assert.match(memo.text, /18,962,703원/);
+    const stale = await post(base, a.cookie, '/api/items/PLAN-001/memo', { judgmentVersion: 999, requestKey: 'memo-2' });
+    assert.equal(stale.r.status, 409);
+    const missing = await post(base, a.cookie, '/api/items/toString/memo', { judgmentVersion: 1, requestKey: 'memo-3' });
+    assert.equal(missing.r.status, 404);
+  });
+});

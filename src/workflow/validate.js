@@ -134,6 +134,10 @@ function validateEvent(state, e) {
       if (p.action === 'delivered' && !(p.evidence && p.evidence.trim())) return fail(422, '도달 증빙(모의)을 적어 주세요.');
       return ok;
     case 'ai.memo':
+      if (!has(state.judgments, p.itemId)) return fail(422, `없는 대상: ${p.itemId}`);
+      if (p.judgmentVersion !== state.judgments[p.itemId].version) return fail(409, '판정이 바뀌었어요.');
+      if (typeof p.text !== 'string' || !p.text.trim()) return fail(422, '메모 내용이 없어요.');
+      return ok;
     case 'ai.parse':
       return ok;
     default:
