@@ -6,6 +6,8 @@ const { buildBaseline } = require('../workflow/project');
 const { loadState, submitEvent } = require('../workflow/service');
 const { view } = require('./view');
 const { generateMemo } = require('../ai/memo');
+const { parseEventText } = require('../ai/parse');
+const { previewImpact } = require('../workflow/service');
 const { makeClaudeLLM, isConfigured, DEFAULT_MODEL } = require('../ai/claude');
 const { createLimiter } = require('../ai/limiter');
 
@@ -69,9 +71,10 @@ function createApp({ store, baseline, ai = {} }) {
   api.post('/events', async (req, res, next) => {
     try {
       const ws = await workspace(req, res);
-      const { type, actor, payload, requestKey } = req.body || {};
+      const { type, actor, payload, requestKey, sourceKind } = req.body || {};
       if (!requestKey) return res.status(422).json({ error: '요청키가 필요해요.' });
-      const r = await submitEvent({ store, ws, baseline, event: { type, actor, payload, requestKey } });
+      const kind = ['면접입력', '면접입력(AI 해석)', '모의회신'].includes(sourceKind) ? sourceKind : '면접입력';
+      const r = await submitEvent({ store, ws, baseline, event: { type, actor, payload, requestKey, sourceKind: kind } });
       if (!r.ok) return res.status(r.code).json({ error: r.error, state: view(r.state, meta()) });
       return res.json({ ok: true, seq: r.seq, state: view(r.state, meta()) });
     } catch (err) { return next(err); }
@@ -102,6 +105,24 @@ function createApp({ store, baseline, ai = {} }) {
       const r = await submitEvent({ store, ws, baseline, event: { type: 'ai.memo', actor: 'system', sourceKind: 'AI', requestKey: req.body.requestKey || `memo:${id}:${Date.now()}`, payload: memo } });
       if (!r.ok) return res.status(r.code).json({ error: r.error, state: view(r.state, meta()) });
       return res.json({ ok: true, memo, state: view(r.state, meta()) });
+    } catch (err) { return next(err); }
+  });
+
+  // 자유 문장 → 사건 해석(미리보기). 반영은 사람이 /api/events 로 확인 제출해야 한다.
+  api.post('/parse', async (req, res, next) => {
+    try {
+      const ws = await workspace(req, res);
+      const text = String((req.body || {}).text || '').trim();
+      if (!text) return res.status(422).json({ error: '해석할 문장을 입력해 주세요.' });
+      if (text.length > 1000) return res.status(422).json({ error: '문장이 너무 길어요(1,000자 이내).' });
+      const { events, state } = await loadState({ store, ws, baseline });
+      if (!llm) return res.status(503).json({ error: 'AI 가 연결되지 않아 해석할 수 없어요. 아래 양식으로 직접 입력해 주세요.', state: view(state, meta()) });
+      if (!limiter.take(ws)) return res.status(429).json({ error: '오늘 AI 호출 한도를 다 썼어요. 아래 양식으로 직접 입력해 주세요.', state: view(state, meta()) });
+      const parsed = await parseEventText(text, state, { llm });
+      const preview = parsed.ok && parsed.errors.length === 0 ? previewImpact(baseline, events, { ...parsed.event, requestKey: 'preview' }) : null;
+      const record = { input: text, ok: parsed.ok, model: parsed.model || null, error: parsed.error || null, event: parsed.event || null, explanation: parsed.explanation || null, uncertain: parsed.uncertain || false, missing: parsed.missing || [], warnings: parsed.warnings || [], errors: parsed.errors || [] };
+      const r = await submitEvent({ store, ws, baseline, event: { type: 'ai.parse', actor: 'system', sourceKind: 'AI', requestKey: (req.body || {}).requestKey || `parse:${Date.now()}`, payload: record } });
+      return res.json({ ok: parsed.ok, parse: parsed, preview, state: view(r.ok ? r.state : state, meta()) });
     } catch (err) { return next(err); }
   });
 

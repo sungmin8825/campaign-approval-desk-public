@@ -34,4 +34,36 @@ async function submitEvent({ store, ws, baseline, event, sourceKind = '면접입
   return { ok: true, seq: r.seq, state: next };
 }
 
-module.exports = { loadState, submitEvent };
+// 반영 전 미리보기: 후보 사건을 넣었을 때 하회 구간·승인권자·계약·작업이 어떻게 바뀌는지.
+function previewImpact(baseline, events, candidate) {
+  const before = project(baseline, events);
+  let after;
+  try {
+    after = project(baseline, [...events, { ...candidate, seq: events.length + 1, bizDate: before.bizDate }]);
+  } catch (err) {
+    return { ok: false, error: err.message };
+  }
+  const changed = [];
+  for (const [id, j] of Object.entries(after.judgments)) {
+    const b = before.judgments[id];
+    if (b && b.effective.level !== j.effective.level) changed.push({ id, from: b.effective.level, to: j.effective.level });
+  }
+  const statusChanged = [];
+  for (const [id, p] of Object.entries(after.plans)) {
+    if (before.plans[id].status !== p.status) statusChanged.push({ id, from: before.plans[id].status, to: p.status });
+  }
+  const beforeTasks = new Set(before.tasks.map((t) => t.id));
+  return {
+    ok: true,
+    windowsBefore: before.route.windows,
+    windowsAfter: after.route.windows,
+    changed,
+    statusChanged,
+    contract: { from: before.contract.status, to: after.contract.status },
+    rejected: after.rejected.slice(before.rejected.length),
+    newTasks: after.tasks.filter((t) => !beforeTasks.has(t.id)).map((t) => t.title).slice(0, 10),
+    bizDate: { from: before.bizDate, to: after.bizDate },
+  };
+}
+
+module.exports = { loadState, submitEvent, previewImpact };

@@ -18,6 +18,7 @@
   let role = safeGet('role') || 'group_ceo';
   let selected = null; // 결재함에서 고른 건
   let inboxScope = 'mine';
+  let parseResult = null; // 자유 문장 해석 결과(미리보기)
 
   function safeGet(k) { try { return localStorage.getItem(k); } catch (e) { return null; } }
   function safeSet(k, v) { try { localStorage.setItem(k, v); } catch (e) { /* 무시 */ } }
@@ -48,10 +49,10 @@
     render();
   }
 
-  async function send(type, payload, okMsg) {
+  async function send(type, payload, okMsg, opts = {}) {
     const r = await fetch('/api/events', {
       method: 'POST', headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ type, actor: role, payload, requestKey: rid() }),
+      body: JSON.stringify({ type, actor: opts.actor || role, payload, requestKey: rid(), sourceKind: opts.sourceKind }),
     });
     const body = await r.json();
     if (body.state) data = body.state;
@@ -349,12 +350,47 @@
   // ---------- 사건 입력 ----------
   function planOptions() { return data.plans.map((p) => `<option value="${p.id}">${p.id} ${esc(p.influencerName)} ${won(p.amount)}</option>`).join(''); }
 
+  function parsePanel() {
+    const ai = data.meta.aiMode === 'ai';
+    let out = `<div class="card" style="border-color:var(--ai)"><h3>말로 입력 — AI 해석 <span class="b ai">AI</span></h3>
+      <p class="muted">상황을 문장으로 적으면 AI 가 사건으로 바꾸고, 반영하면 무엇이 바뀌는지 먼저 보여 줘요. 반영은 확인 버튼을 눌러야 해요. 결재는 결재함에서 권한자가 직접 해요.</p>
+      <textarea id="ptText" placeholder="예) 재무팀: LC-0001 정산이 30일 더 늦어져 결제조건이 120일이 됐다고 통보받음" ${ai ? '' : 'disabled'}></textarea>
+      <div class="actions"><button id="ptBtn" data-ev-send="parse" ${ai ? '' : 'disabled'}>해석</button>${ai ? '' : '<span class="muted">AI 미연결 — 아래 양식으로 직접 입력해 주세요.</span>'}</div>`;
+    const r = parseResult;
+    if (r) {
+      const p = r.parse || {};
+      if (!p.ok) {
+        out += `<p class="b bad">해석 실패: ${esc(r.error || p.error || '')}</p>`;
+      } else {
+        const ev = p.event;
+        out += `<div class="memo" style="white-space:normal"><b>${esc(ev.type)}</b> · ${esc(ROLE_LABEL[ev.actor] || ev.actor)}<div>${esc(p.explanation)}</div><pre class="mono" style="white-space:pre-wrap;margin:6px 0">${esc(JSON.stringify(ev.payload, null, 1))}</pre></div>`;
+        if (p.uncertain || (p.missing || []).length) out += `<p><span class="b warn">불확실</span> 부족한 정보: ${esc((p.missing || []).join(', ') || '—')}</p>`;
+        for (const w of p.warnings || []) out += `<p><span class="b asm">경고</span> ${esc(w)}</p>`;
+        for (const e of p.errors || []) out += `<p><span class="b bad">반영 불가</span> ${esc(e)}</p>`;
+        const pv = r.preview;
+        if (pv && pv.ok) {
+          const win = (ws) => (ws.length ? ws.map((w) => `${md(w.start)}~${md(w.end)} 최저 ${eok(w.minBalance)}`).join(', ') : '하회 없음');
+          out += `<h3>반영하면 바뀌는 것 (미리보기)</h3><ul class="reasons">
+            <li>하회 구간: ${win(pv.windowsBefore)} → <b>${win(pv.windowsAfter)}</b></li>
+            ${pv.changed.length ? pv.changed.map((c) => `<li>${esc(c.id)} 승인권자 ${LV[c.from]} → <b>${LV[c.to]}</b></li>`).join('') : '<li>승인권자 변화 없음</li>'}
+            ${pv.statusChanged.map((c) => `<li>${esc(c.id)} 상태 ${esc(STATUS[c.from] || c.from)} → <b>${esc(STATUS[c.to] || c.to)}</b></li>`).join('')}
+            ${pv.contract.from !== pv.contract.to ? `<li>전속계약 ${esc(CSTATUS[pv.contract.from])} → <b>${esc(CSTATUS[pv.contract.to])}</b></li>` : ''}
+            ${pv.rejected.map((x) => `<li><span class="b bad">${esc(x.rule)}</span> ${esc(x.reason)}</li>`).join('')}
+            ${pv.newTasks.map((t) => `<li>새 작업: ${esc(t)}</li>`).join('')}
+          </ul>`;
+        }
+        if (!(p.errors || []).length) out += '<div class="actions"><button class="ok" data-ev-send="parseApply">이대로 반영</button><button class="ghost" data-ev-send="parseClear">취소</button></div>';
+      }
+    }
+    return `${out}</div>`;
+  }
+
   function renderEvents() {
     const hist = data.history.filter((h) => h.kind === 'event').slice(-20).reverse()
       .map((h) => `<li>#${h.seq} ${md(h.bizDate)} ${esc(ROLE_LABEL[h.actor] || h.actor)} — ${esc(h.type)}</li>`).join('');
     const jhist = data.history.filter((h) => h.kind === 'judgment').slice(-15).reverse()
       .map((h) => `<li>#${h.seq} ${esc(h.itemId)} v${h.version}: ${LV[h.from]} → ${LV[h.to]}</li>`).join('');
-    return `<div class="grid two"><div>
+    return `${parsePanel()}<div class="grid two"><div>
       <div class="card"><h3>재무 재전망 <span class="b mock">[모의]</span></h3>
         <div class="formrow"><select id="rfKind"><option value="terms_change">결제조건 변경</option><option value="outflow">추가 유출</option><option value="inflow">추가 유입</option></select></div>
         <div class="formrow"><label>채널</label><select id="rfChannel"><option value="CH-03">CH-03 (LC-0001)</option><option value="CH-02">CH-02</option><option value="CH-04">CH-04</option><option value="CH-05">CH-05</option></select><label>기존 일수</label><input id="rfFrom" type="number" value="90" style="width:80px"><label>변경 일수</label><input id="rfTo" type="number" value="120" style="width:80px"></div>
@@ -486,6 +522,27 @@
     const kind = t.dataset.evSend;
     if (!kind) return;
     const n = (s) => (s && $(s).value !== '' ? Number($(s).value) : undefined);
+    if (kind === 'parse') {
+      t.disabled = true;
+      t.textContent = '해석 중…';
+      const r = await fetch('/api/parse', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ text: $('#ptText').value, requestKey: rid() }) });
+      const body = await r.json().catch(() => ({}));
+      if (body.state) data = body.state;
+      parseResult = r.ok ? body : { parse: { ok: false }, error: body.error };
+      if (!r.ok) toast(body.error || '해석하지 못했어요.', true);
+      const keep = $('#ptText') ? $('#ptText').value : '';
+      render();
+      if ($('#ptText')) $('#ptText').value = keep;
+      return;
+    }
+    if (kind === 'parseClear') { parseResult = null; render(); return; }
+    if (kind === 'parseApply') {
+      const ev = parseResult.parse.event;
+      const ok = await send(ev.type, ev.payload, 'AI 해석 사건을 반영했어요. 바뀐 판정을 확인하세요.', { actor: ev.actor, sourceKind: '면접입력(AI 해석)' });
+      if (ok) parseResult = null;
+      render();
+      return;
+    }
     if (kind === 'reforecast') {
       const k = $('#rfKind').value;
       const change = k === 'terms_change'

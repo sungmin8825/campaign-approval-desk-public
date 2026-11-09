@@ -1,0 +1,102 @@
+// 자유 문장 → 구조화 사건(미리보기). AI 는 해석만 하고, 반영은 사람이 확인해야 한다.
+// 결재(decision.made)는 해석 대상이 아니다 — 결재는 결재함에서 권한자가 직접 한다.
+const { validateEvent } = require('../workflow/validate');
+const { ASSUMPTION_INFO, ALTERNATIVES, DEFAULT_POLICY, ROLE_LABEL } = require('../engine/policy');
+const { GAPS } = require('../workflow/tasks');
+
+const PARSABLE = ['finance.reforecast', 'external.reply', 'plan.corrected', 'policy.changed', 'assumption.changed', 'gap.answered', 'performance.corrected', 'cost.changed', 'clock.advanced', 'bundle.resubmitted', 'opinion.added'];
+const ROLES = Object.keys(ROLE_LABEL);
+
+const PARSE_SCHEMA = {
+  type: 'object',
+  properties: {
+    type: { type: 'string', enum: PARSABLE },
+    actor: { type: 'string', enum: ROLES },
+    payload_json: { type: 'string' },
+    explanation: { type: 'string' },
+    uncertain: { type: 'boolean' },
+    missing: { type: 'array', items: { type: 'string' } },
+  },
+  required: ['type', 'actor', 'payload_json', 'explanation', 'uncertain', 'missing'],
+  additionalProperties: false,
+};
+
+const SHAPES = `사건 종류와 payload 모양(JSON):
+- finance.reforecast(재무 재전망): {"changes":[{"kind":"terms_change","channelId":"CH-03","fromDays":90,"toDays":120,"label":"..."}]} 또는 {"kind":"outflow"|"inflow","date":"YYYY-MM-DD","amountKrw":정수,"label":"...","source":"finance"|"operating"|"group_support","certainty":"confirmed"|"unconfirmed"}
+- external.reply(외부 회신): {"target":"CT-INF-001" 또는 "PLAN-nnn","reply":"accept"|"reject"|"counter"|"no_reply","terms":{"fixedFeeKrw":정수}(역제안일 때)}
+- plan.corrected(기안 정정): {"planId":"PLAN-nnn","settlement_date":"YYYY-MM-DD"?,"requested_budget_krw":정수?,"note":"..."}
+- policy.changed(정책 변경): {"key":"campaignItemLimit"|"campaignBundleLimit"|"contractLimit","value":정수,"resolved":true|false} — 이사회 결의가 명시된 경우만 resolved=true(그때 actor=group_ceo)
+- assumption.changed(가정 변경): {"key":"overdue"|"feeSchedule"|"costFeeBase","value":허용값,"confirmed":true|false}
+- gap.answered(정보 회신): {"gapId":공백ID,"answer":"...","value":허용값(overdue·feeSchedule 일 때 필수)}
+- performance.corrected(실적 정정, 가정): {"campaignId":"CMP-nnnn","extraCostKrw":정수}
+- cost.changed(비용 변경, 가정): {"country":"국내"|"일본"|"미국"|"동남아","shippingPctDelta":숫자}
+- clock.advanced(업무일 진행): {"to":"YYYY-MM-DD"}
+- bundle.resubmitted(변경 기안 재상신): {"items":[{"planId":"PLAN-nnn","requested_budget_krw":정수?}]}
+- opinion.added(부서 의견): {"itemId":"PLAN-nnn"|"CT-INF-001","text":"..."}`;
+
+function context(state) {
+  const plans = Object.entries(state.plans).map(([id, p]) => `${id} ${state.perf.byInfluencer[state.campaignInfluencer[p.campaign_id]].name} ${p.campaign_id} 요청 ${p.requested_budget_krw} 집행 ${p.settlement_date} 기한 ${p.contract_deadline} ${p.status}`).join('\n');
+  const channels = state.raw.channels.map((c) => `${c.channel_id} ${c.channel_name} 파트너 ${c.partner_code} 결제 ${c.payment_terms_days}일`).join('\n');
+  const assumptions = Object.keys(ALTERNATIVES).map((k) => `${k}(${ASSUMPTION_INFO[k].label}): ${ALTERNATIVES[k].join(', ')} / 현재 ${state.assumptions[k]}`).join('\n');
+  const gaps = GAPS.map((g) => `${g.id}: ${g.title}`).join('\n');
+  return `업무일 ${state.bizDate}. 전속계약 CT-INF-001(혜인 INF-001, 연 28억원, 통보 기한 2026-07-17, 만료 2026-08-31) 상태 ${state.contract.status}.
+LC-0001(CH-03) 매출채권은 이미 90일 조건으로 만기가 잡혀 있다(마스터는 45일).
+기안:\n${plans}\n채널:\n${channels}\n가정:\n${assumptions}\n정보 공백:\n${gaps}\n정책 기본값: ${JSON.stringify(DEFAULT_POLICY)}`;
+}
+
+function prompt(text, state) {
+  const system = [
+    '너는 Masil 운영 시스템의 사건 접수 보조 AI 다. 사람이 말한 상황을 사건 하나로 바꾼다.',
+    '규칙: 1) 문장에 없는 금액·날짜·ID 를 지어내지 않는다. 모르면 uncertain=true, missing 에 무엇이 필요한지 적는다.',
+    '2) "~라고 한다", "검토 중", "알려졌다" 같은 미확정 정보는 certainty="unconfirmed" 로 둔다.',
+    '3) 그룹(Aurora) 지원·대여는 source="group_support" 로 그대로 적는다(시스템이 stand-alone 원칙으로 판단한다).',
+    '4) 결재(승인·거절)는 사건으로 만들지 않는다. 결재 요청이면 opinion.added 로 의견만 남긴다.',
+    '5) actor 는 정보를 낸 부서: 재무팀=finance, 마케팅팀=marketing, 계약 담당·에이전시 회신=contract_mgr, Masil 대표=masil_ceo, 그룹 CEO/이사회=group_ceo.',
+    '6) payload_json 에는 아래 모양의 JSON 을 문자열로 넣는다. explanation 은 한국어 한두 문장.',
+    SHAPES,
+  ].join('\n');
+  return [{ role: 'system', content: system }, { role: 'user', content: `현재 상태:\n${context(state)}\n\n입력 문장: ${text}` }];
+}
+
+function warningsFor(event) {
+  const w = [];
+  const p = event.payload || {};
+  if (event.type === 'finance.reforecast') {
+    for (const c of p.changes || []) {
+      if (c.kind === 'inflow' && c.source === 'group_support') w.push('R13 그룹 지원 자금은 covenant 판정(stand-alone)에 넣지 않아요 — 기록만 하고 전망에는 반영되지 않아요.');
+      if (c.kind === 'inflow' && c.certainty === 'unconfirmed') w.push('R13 미확정 유입은 확정 전망에 넣지 않아요 — 확인되면 다시 입력해 주세요.');
+    }
+  }
+  if (event.type === 'performance.corrected' || event.type === 'cost.changed') w.push('[가정] 표본 성과에 대한 가정 입력이에요 — 회사 전체 금액으로 환산하지 않아요.');
+  if (event.type === 'policy.changed' && !p.resolved) w.push('결의 전 정책안이라 시나리오로만 계산해요 — 원본 승인 통제를 낮추지 않아요(A05 §6).');
+  return w;
+}
+
+async function parseEventText(text, state, { llm }) {
+  if (!llm) return { ok: false, error: 'not_configured' };
+  const r = await llm(prompt(text, state), { schema: PARSE_SCHEMA });
+  if (!r.ok) return { ok: false, error: r.error, model: r.model };
+  let out;
+  let payload;
+  try {
+    out = JSON.parse(r.text);
+    payload = JSON.parse(out.payload_json || '{}');
+  } catch (e) {
+    return { ok: false, error: 'parse_failed', model: r.model };
+  }
+  const event = { type: out.type, actor: out.actor, payload, sourceKind: '면접입력(AI 해석)' };
+  const v = validateEvent(state, event);
+  return {
+    ok: true,
+    model: r.model,
+    input: text,
+    event,
+    explanation: out.explanation,
+    uncertain: Boolean(out.uncertain),
+    missing: out.missing || [],
+    warnings: warningsFor(event),
+    errors: v.ok ? [] : [v.message],
+  };
+}
+
+module.exports = { parseEventText, PARSE_SCHEMA, PARSABLE };

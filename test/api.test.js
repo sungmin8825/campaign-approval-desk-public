@@ -123,3 +123,33 @@ test('AI 호출 상한을 넘으면 템플릿으로 대체하고 사유(daily_li
     await new Promise((r) => server.close(r));
   }
 });
+
+test('자유 문장 해석 → 미리보기(반영 전), ai.parse 기록, 확인 후 사건 반영', async () => {
+  const { createLimiter } = require('../src/ai/limiter');
+  const llm = async () => ({ ok: true, model: 'fake-claude', text: JSON.stringify({
+    type: 'assumption.changed', actor: 'finance',
+    payload_json: JSON.stringify({ key: 'overdue', value: 'ap_only_at_start', confirmed: true }),
+    explanation: '연체 채무를 7/1 에 지급하는 것으로 확정', uncertain: false, missing: [],
+  }) });
+  const server = await start({ port: 0, store: createStore({}), ai: { llm, limiter: createLimiter({ perWorkspace: 5, globalDaily: 10 }) } });
+  const base = `http://127.0.0.1:${server.address().port}`;
+  try {
+    const a = await getState(base);
+    const res = await post(base, a.cookie, '/api/parse', { text: '재무팀: 연체 매입채무는 7/1 에 모두 지급했음', requestKey: 'parse-1' });
+    assert.equal(res.r.status, 200);
+    assert.equal(res.body.parse.event.type, 'assumption.changed');
+    assert.deepEqual(res.body.parse.errors, []);
+    assert.equal(res.body.preview.windowsAfter[0].end, '2026-08-28');
+    // PLAN-024 는 가정 미확인 단계에서 이미 R14 로 CEO 상신 중이었다 → 확정돼도 승인권자는 그대로
+    assert.ok(!res.body.preview.changed.some((c) => c.id === 'PLAN-024'));
+    assert.equal(res.body.state.meta.seq, 1); // ai.parse 만 기록, 아직 반영 안 됨
+    assert.equal(res.body.state.cash.windows[0].end, '2026-08-21');
+    const applied = await post(base, a.cookie, '/api/events', { ...res.body.parse.event, requestKey: 'apply-1' });
+    assert.equal(applied.r.status, 200);
+    assert.equal(applied.body.state.cash.windows[0].end, '2026-08-28');
+    const empty = await post(base, a.cookie, '/api/parse', { text: '   ', requestKey: 'parse-2' });
+    assert.equal(empty.r.status, 422);
+  } finally {
+    await new Promise((r) => server.close(r));
+  }
+});
