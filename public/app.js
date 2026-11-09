@@ -212,7 +212,7 @@
   function memoBlock(item) {
     const m = item.memo;
     const body = m
-      ? `<div class="memo">${esc(m.text)}</div><div class="muted">${m.mode === 'ai' ? `<span class="b ai">AI</span> ${esc(m.model || '')}` : '<span class="b warn">템플릿(규칙 기반)</span>'} · 권고 <b>${esc(m.recommendationLabel || m.recommendation)}</b> · 숫자 검증 ${m.valid ? '<span class="b ok">통과</span>' : '<span class="b bad">실패</span>'}${m.aiRejected ? ` · <span class="b bad">AI 메모 폐기: 사실에 없는 숫자 ${esc(m.aiRejected.unknown.join(', '))}</span>` : ''}${m.aiError ? ` · <span class="b warn">AI 호출 실패(${esc(m.aiError)})</span>` : ''} · 판정 버전 ${m.judgmentVersion}</div>`
+      ? `<div class="memo">${esc(m.text)}</div><div class="muted">${m.mode === 'ai' ? `<span class="b ai">AI</span> ${esc(m.model || '')}` : '<span class="b warn">템플릿(규칙 기반)</span>'} · 권고 <b>${esc(m.recommendationLabel || m.recommendation)}</b> · 숫자 검증 ${m.valid ? '<span class="b ok">통과</span>' : '<span class="b bad">실패</span>'}${m.aiRejected ? ` · <span class="b bad">AI 메모 폐기: 직접 쓴 숫자·없는 키 ${esc([].concat(m.aiRejected.unknown || []).join(', '))}</span>` : ''}${m.aiError ? ` · <span class="b warn">AI 호출 실패(${esc(m.aiError)})</span>` : ''} · 판정 버전 ${m.judgmentVersion}</div>`
       : '<p class="muted">이 판정 버전의 메모가 아직 없어요.</p>';
     return `<h3>AI 판단 메모 <span class="b ai">AI</span></h3>${body}<div class="actions"><button class="ghost" data-act="memo" data-id="${esc(item.id)}">${m ? '다시 생성' : 'AI 판단 메모 만들기'}</button></div><p class="muted">AI 는 설명·권고만 합니다. 승인권자와 숫자는 규칙 엔진이 정하고, 결재는 사람이 합니다.</p>`;
   }
@@ -242,7 +242,7 @@
         ${sensitivity(j)}
         ${approvals ? `<h3>결재 이력</h3>${approvals}` : ''}
         ${memoBlock(p)}
-        ${canDecide ? decisionForm(p.id, false) : `<p class="muted">${AUTH[role] == null ? '이 역할은 결재 권한이 없어요. 의견을 남길 수 있어요.' : isOpen(p) ? `이 건은 ${LV[j.effective.level]} 결재 대상이에요.` : '결정이 끝난 건이에요.'}</p>`}
+        ${canDecide ? decisionForm(p.id, false, p) : `<p class="muted">${AUTH[role] == null ? '이 역할은 결재 권한이 없어요. 의견을 남길 수 있어요.' : isOpen(p) ? `이 건은 ${LV[j.effective.level]} 결재 대상이에요.` : '결정이 끝난 건이에요.'}</p>`}
         ${opinionsBlock(p.opinions, p.id)}
       </div>`;
   }
@@ -273,10 +273,14 @@
       </div>`;
   }
 
-  function decisionForm(id, isContract) {
+  function decisionForm(id, isContract, plan) {
+    // 이미 확정된 건의 상위 추가 결재는 철회 불가 — 서버가 허용하는 결정(추가 승인·동결 유지)만 보여 준다.
+    const locked = plan && ['confirmed', 'auto_confirmed'].includes(plan.status);
     const btn = isContract
       ? '<button class="ok" data-dec="renew">갱신 승인</button><button class="warn" data-dec="change">조건변경 제안</button><button class="danger" data-dec="terminate">해지 결정</button><button class="ghost" data-dec="hold">보류</button>'
-      : '<button class="ok" data-dec="approve">승인</button><button class="warn" data-dec="conditional">조건부 승인</button><button class="danger" data-dec="reject">거절</button><button class="ghost" data-dec="hold">보류(정보 요청)</button>';
+      : locked
+        ? '<button class="ok" data-dec="approve">상위 추가 승인(동결 해제)</button><button class="ghost" data-dec="hold">보류(집행 동결 유지)</button><span class="muted">확정된 건이라 거절·조건부로 철회할 수 없어요.</span>'
+        : '<button class="ok" data-dec="approve">승인</button><button class="warn" data-dec="conditional">조건부 승인</button><button class="danger" data-dec="reject">거절</button><button class="ghost" data-dec="hold">보류(정보 요청)</button>';
     return `<h3>결정 (${esc(ROLE_LABEL[role])})</h3>
       <div class="formrow"><textarea id="decReason" placeholder="결정 사유(필수)"></textarea></div>
       <div class="formrow"><input id="decCond" placeholder="${isContract ? '승인 조건(성과 피 미확인이면 필수)' : '조건(조건부 승인 시)'}" style="flex:1">${isContract ? '<input id="decFee" type="number" min="1" placeholder="제안 고정 피(원)">' : ''}</div>
@@ -372,14 +376,17 @@
           const win = (ws) => (ws.length ? ws.map((w) => `${md(w.start)}~${md(w.end)} 최저 ${eok(w.minBalance)}`).join(', ') : '하회 없음');
           out += `<h3>반영하면 바뀌는 것 (미리보기)</h3><ul class="reasons">
             <li>하회 구간: ${win(pv.windowsBefore)} → <b>${win(pv.windowsAfter)}</b></li>
-            ${pv.changed.length ? pv.changed.map((c) => `<li>${esc(c.id)} 승인권자 ${LV[c.from]} → <b>${LV[c.to]}</b></li>`).join('') : '<li>승인권자 변화 없음</li>'}
+            ${pv.changed.length ? pv.changed.map((c) => `<li>${esc(c.id)} 승인권자 ${LV[c.from]} → <b>${LV[c.to]}</b></li>`).join('') : `<li>승인권자 변화 없음${(pv.alreadyConservative || []).length ? ' — 아래 건은 이 가정 때문에 이미 높은 쪽으로 올라가 있어요(R14)' : ''}</li>`}
+            ${(pv.alreadyConservative || []).length ? `<li>이미 보수 상신 중: ${pv.alreadyConservative.map((x) => `${esc(x.id)}(${LV[x.base]}→<b>${LV[x.effective]}</b>)`).join(', ')}</li>` : ''}
+            ${(pv.scenarios || []).map((sc) => `<li><span class="b asm">시나리오</span> ${esc(sc.label)}: ${win(sc.windows)}</li>`).join('')}
             ${pv.statusChanged.map((c) => `<li>${esc(c.id)} 상태 ${esc(STATUS[c.from] || c.from)} → <b>${esc(STATUS[c.to] || c.to)}</b></li>`).join('')}
             ${pv.contract.from !== pv.contract.to ? `<li>전속계약 ${esc(CSTATUS[pv.contract.from])} → <b>${esc(CSTATUS[pv.contract.to])}</b></li>` : ''}
             ${pv.rejected.map((x) => `<li><span class="b bad">${esc(x.rule)}</span> ${esc(x.reason)}</li>`).join('')}
             ${pv.newTasks.map((t) => `<li>새 작업: ${esc(t)}</li>`).join('')}
           </ul>`;
         }
-        if (!(p.errors || []).length) out += '<div class="actions"><button class="ok" data-ev-send="parseApply">이대로 반영</button><button class="ghost" data-ev-send="parseClear">취소</button></div>';
+        if (!(p.errors || []).length && r.parseSeq) out += '<div class="actions"><button class="ok" data-ev-send="parseApply">이대로 반영</button><button class="ghost" data-ev-send="parseClear">취소</button></div>';
+        else out += '<div class="actions"><button class="ghost" data-ev-send="parseClear">닫기</button></div>';
       }
     }
     return `${out}</div>`;
@@ -537,9 +544,11 @@
     }
     if (kind === 'parseClear') { parseResult = null; render(); return; }
     if (kind === 'parseApply') {
-      const ev = parseResult.parse.event;
-      const ok = await send(ev.type, ev.payload, 'AI 해석 사건을 반영했어요. 바뀐 판정을 확인하세요.', { actor: ev.actor, sourceKind: '면접입력(AI 해석)' });
-      if (ok) parseResult = null;
+      const r = await fetch(`/api/parse/${encodeURIComponent(parseResult.parseSeq)}/apply`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}' });
+      const body = await r.json().catch(() => ({}));
+      if (body.state) data = body.state;
+      if (!r.ok) toast(body.error || '반영하지 못했어요.', true);
+      else { toast('AI 해석 사건을 반영했어요. 바뀐 판정을 확인하세요.'); parseResult = null; }
       render();
       return;
     }

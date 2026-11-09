@@ -24,6 +24,7 @@ function statusOf(state, t) {
   const last = log[log.length - 1];
   if (last && (last.action === 'done' || last.action === 'delivered')) return 'done';
   if (last && last.action === 'cancel') return 'cancelled';
+  if (t.superseded) return 'cancelled'; // 새 결정으로 대체된 통보
   if (t.due && state.bizDate > t.due) return 'overdue';
   if (last && last.action === 'sent') return 'in_progress';
   return 'open';
@@ -60,11 +61,9 @@ function deriveTasks(state) {
   }
 
   const c = state.contract;
-  if (c.notice && c.notice.kind === 'terminate') {
-    add({ id: `notice_terminate:${CONTRACT_ID}`, kind: 'notice_terminate', title: '전속계약 해지 통보서 발송·도달 확인', owner: 'contract_mgr', itemId: CONTRACT_ID, due: CONTRACT_FACTS.noticeDeadline });
-  }
-  if (c.notice && c.notice.kind === 'change') {
-    add({ id: `notice_change:${CONTRACT_ID}`, kind: 'notice_change', title: '전속계약 조건변경 제안서 발송·도달 확인', owner: 'contract_mgr', itemId: CONTRACT_ID, due: CONTRACT_FACTS.noticeDeadline });
+  for (const n of c.notices || []) {
+    const what = n.kind === 'terminate' ? '해지 통보서' : `조건변경 제안서(연 ${Math.round(n.proposed.fixedFeeKrw / 1e8 * 10) / 10}억원)`;
+    add({ id: n.taskId, kind: `notice_${n.kind}`, title: `전속계약 ${what} ${n.no}차 발송·도달 확인`, owner: 'contract_mgr', itemId: CONTRACT_ID, due: CONTRACT_FACTS.noticeDeadline, superseded: !c.notice || c.notice.no !== n.no });
   }
   if (['renewed', 'auto_renewed', 'changed_agreed'].includes(c.status)) {
     add({ id: `fee_schedule:${CONTRACT_ID}`, kind: 'fee_schedule', title: '고정 피 지급 일정 확인 → 재무 전망 반영', owner: 'contract_mgr', itemId: CONTRACT_ID, due: '2026-08-31' });

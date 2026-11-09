@@ -39,10 +39,12 @@ test('T15 AI 가 사실에 없는 숫자를 쓰면 두 번까지 시도 후 템�
   assert.ok(m.aiRejected && m.aiRejected.unknown.includes('3'));
 });
 
-test('AI 가 사실 숫자만 쓰면 AI 메모로 채택', async () => {
-  const llm = async () => ({ ok: true, model: 'fake-model', text: '```json\n{"recommendation":"reject","memo":"요청액 18,962,703원 [amount]. 집행일이 하회 구간 안이라 그룹 CEO/이사회 결재 [authority]. 실질 공헌이익 10위 [rankProfit]."}\n```' });
+test('AI 가 사실 키만 쓰면 AI 메모로 채택(서버가 값으로 바꿈)', async () => {
+  const llm = async () => ({ ok: true, model: 'fake-model', text: '```json\n{"recommendation":"reject","memo":"요청액 {{amount}}. PLAN-001 은 집행일이 하회 구간 안이라 {{authority}} 결재(R4). 실질 공헌이익 {{rankProfit}}."}\n```' });
   const m = await generateMemo(s, 'PLAN-001', { llm });
   assert.equal(m.mode, 'ai');
+  assert.match(m.text, /요청액 18,962,703원/);
+  assert.deepEqual(m.keysUsed, ['amount', 'authority', 'rankProfit']);
   assert.equal(m.model, 'fake-model');
   assert.equal(m.recommendation, 'reject');
   assert.equal(m.valid, true);

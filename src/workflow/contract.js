@@ -42,13 +42,15 @@ function applyDecision(state, entry, p) {
   c.flags.stale = false;
   if (p.decision === 'renew') {
     c.status = 'renewed';
-  } else if (p.decision === 'change') {
+    c.proposed = null;
+    c.notice = null; // 옛 통보·회신은 더는 계약을 바꾸지 못한다
+  } else if (p.decision === 'change' || p.decision === 'terminate') {
+    // 통보는 결정마다 새 판(번호)으로 — 두 번째 조건변경 제안은 새 작업, 옛 작업은 대체됨
     c.status = 'notice_pending';
-    c.proposed = { fixedFeeKrw: p.terms.fixedFeeKrw };
-    c.notice = { kind: 'change', sentAt: null, deliveredAt: null, evidence: null };
-  } else if (p.decision === 'terminate') {
-    c.status = 'notice_pending';
-    c.notice = { kind: 'terminate', sentAt: null, deliveredAt: null, evidence: null };
+    c.proposed = p.decision === 'change' ? { fixedFeeKrw: p.terms.fixedFeeKrw } : null;
+    const no = (c.notices || []).length + 1;
+    c.notice = { no, kind: p.decision, taskId: `notice_${p.decision}:${CONTRACT_ID}:${no}`, proposed: c.proposed, sentAt: null, deliveredAt: null, evidence: null };
+    c.notices = [...(c.notices || []), c.notice];
   } else {
     c.status = 'pending';
     c.flags.hold = true;
@@ -58,7 +60,7 @@ function applyDecision(state, entry, p) {
 // 통보서 작업: 발송·도달을 따로 기록한다. 도달이 통보 기한(7/17) 안이어야 효력이 있다.
 function applyTaskUpdate(state, p) {
   const c = state.contract;
-  if (!p.taskId.startsWith('notice_') || !c.notice) return;
+  if (!c.notice || p.taskId !== c.notice.taskId) return; // 대체된 옛 통보 작업은 효력 없음
   if (p.action === 'sent') c.notice.sentAt = state.bizDate;
   if (p.action !== 'delivered') return;
   c.notice.deliveredAt = state.bizDate;
@@ -91,7 +93,7 @@ function applyReply(state, e) {
 function onDay(state, day) {
   const c = state.contract;
   // 상태 이름이 아니라 사실로 판정: 기한 안에 도달한 통보가 없으면 자동 갱신(체결로 간주).
-  const deliveredInTime = c.notice && c.notice.deliveredAt && c.notice.deliveredAt <= CONTRACT_FACTS.noticeDeadline;
+  const deliveredInTime = (c.notices || []).some((n) => n.deliveredAt && n.deliveredAt <= CONTRACT_FACTS.noticeDeadline);
   if (day > CONTRACT_FACTS.noticeDeadline && !deliveredInTime && !['renewed', 'changed_agreed', 'auto_renewed'].includes(c.status)) {
     c.status = 'auto_renewed'; // 미통보 자동 갱신 = 체결(권한 미경유)
     c.flags.unauthorized = true;

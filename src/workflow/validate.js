@@ -17,6 +17,10 @@ const has = (obj, k) => typeof k === 'string' && Object.prototype.hasOwnProperty
 const ok = { ok: true };
 const isPosInt = (v) => Number.isInteger(v) && v > 0;
 const isDate = (v) => dates.isIsoDate(v) && v >= '2026-01-01' && v <= '2027-12-31';
+const isObj = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
+const optStr = (v) => v === undefined || v === null || typeof v === 'string';
+const filled = (v) => typeof v === 'string' && v.trim() !== '';
+const INTERNAL = new Set(['ai.memo', 'ai.parse']);
 
 function validateDecision(state, e) {
   const p = e.payload;
@@ -25,15 +29,16 @@ function validateDecision(state, e) {
   if (!(e.actor in AUTH)) return fail(403, `${e.actor} 역할은 결재 권한이 없어요.`);
   const allowed = isContract ? CONTRACT_DECISIONS : PLAN_DECISIONS;
   if (!allowed.has(p.decision)) return fail(422, `허용되지 않은 결정: ${p.decision}`);
-  if (typeof p.reason !== 'string' || p.reason.trim() === '') return fail(422, '결정 사유가 필요해요.');
+  if (!filled(p.reason)) return fail(422, '결정 사유가 필요해요.');
+  if (!optStr(p.conditions)) return fail(422, '조건은 글자로 적어 주세요.');
   const j = state.judgments[p.itemId];
   if (p.judgmentVersion !== j.version) return fail(409, `판정이 바뀌었어요(현재 버전 ${j.version}). 새 판정을 보고 다시 결정해 주세요.`);
   if (AUTH[e.actor] < j.effective.level) return fail(403, `이 건은 더 높은 승인권자가 결재해야 해요.`);
   if (isContract) {
     const c = state.contract;
     if (!['received', 'pending', 'effect_unknown'].includes(c.status)) return fail(409, `계약이 이미 '${c.status}' 상태예요.`);
-    if (p.decision === 'change' && !isPosInt(p.terms && p.terms.fixedFeeKrw)) return fail(422, '조건변경에는 제안 고정 피(원)가 필요해요.');
-    if ((p.decision === 'renew' || p.decision === 'change') && !state.gapAnswers.perfFee && !(p.conditions && p.conditions.trim())) {
+    if (p.decision === 'change' && !(isObj(p.terms) && isPosInt(p.terms.fixedFeeKrw))) return fail(422, '조건변경에는 제안 고정 피(원)가 필요해요.');
+    if ((p.decision === 'renew' || p.decision === 'change') && !state.gapAnswers.perfFee && !filled(p.conditions)) {
       return fail(422, '성과 피 정산 조건이 미확인이에요. 승인 조건을 적거나 먼저 확인을 요청해 주세요.');
     }
     return ok;
@@ -44,14 +49,17 @@ function validateDecision(state, e) {
   if (reopen && ['confirmed', 'auto_confirmed'].includes(plan.status) && !['approve', 'hold'].includes(p.decision)) {
     return fail(409, '이미 확정된 건(철회 불가)이라 상위 추가 승인 또는 보류(집행 동결 유지)만 할 수 있어요.');
   }
-  if (p.decision === 'conditional' && !(p.conditions && p.conditions.trim())) return fail(422, '조건부 승인에는 조건이 필요해요.');
+  if (p.decision === 'conditional' && !filled(p.conditions)) return fail(422, '조건부 승인에는 조건이 필요해요.');
   return ok;
 }
 
 function validateEvent(state, e) {
   if (!e || !TYPES.has(e.type)) return fail(422, `알 수 없는 사건 종류: ${e && e.type}`);
   if (!ROLES.includes(e.actor) && e.actor !== 'system') return fail(422, `알 수 없는 역할: ${e.actor}`);
-  const p = e.payload || {};
+  // AI 기록 사건은 서버만 만든다(외부 제출로 메모·해석을 위조할 수 없게).
+  if (INTERNAL.has(e.type) !== (e.actor === 'system')) return fail(403, 'AI 기록 사건은 시스템만 기록할 수 있어요.');
+  if (!isObj(e.payload)) return fail(422, '사건 내용(payload)이 비어 있거나 형식이 틀렸어요.');
+  const p = e.payload;
   switch (e.type) {
     case 'decision.made':
       return validateDecision(state, e);
@@ -70,6 +78,7 @@ function validateEvent(state, e) {
     case 'bundle.resubmitted': {
       if (!Array.isArray(p.items) || p.items.length === 0) return fail(422, '재상신할 기안이 없어요.');
       for (const it of p.items) {
+        if (!isObj(it)) return fail(422, '재상신 항목 형식이 틀렸어요.');
         if (!has(state.plans, it.planId)) return fail(422, `없는 기안: ${it.planId}`);
         const plan = state.plans[it.planId];
         if (!['pending', 'hold', 'rejected'].includes(plan.status)) return fail(409, `${it.planId} 는 '${plan.status}' 라 재상신할 수 없어요.`);
@@ -80,7 +89,13 @@ function validateEvent(state, e) {
     case 'finance.reforecast': {
       if (!Array.isArray(p.changes) || p.changes.length === 0) return fail(422, '바뀐 내용이 없어요.');
       for (const c of p.changes) {
-        if (c.kind === 'terms_change') {
+        if (!isObj(c)) return fail(422, '변경 항목 형식이 틀렸어요.');
+        if (!optStr(c.label)) return fail(422, '설명은 글자로 적어 주세요.');
+        if (c.certainty !== undefined && !['confirmed', 'unconfirmed'].includes(c.certainty)) return fail(422, '확실성은 confirmed 또는 unconfirmed 예요.');
+        if (c.kind === 'ar_shift') {
+          if (!Array.isArray(c.arIds) || c.arIds.length === 0 || !c.arIds.every((id) => state.raw.ar.some((r) => r.ar_id === id))) return fail(422, '연기할 매출채권 ID 가 없거나 틀렸어요.');
+          if (!isDate(c.toDate)) return fail(422, '새 만기일 형식은 YYYY-MM-DD 예요.');
+        } else if (c.kind === 'terms_change') {
           if (!state.raw.channels.some((ch) => ch.channel_id === c.channelId)) return fail(422, `없는 채널: ${c.channelId}`);
           if (!isPosInt(c.fromDays) || !isPosInt(c.toDays)) return fail(422, '결제조건 일수는 양의 정수예요.');
         } else if (c.kind === 'outflow' || c.kind === 'inflow') {
@@ -98,7 +113,7 @@ function validateEvent(state, e) {
         return fail(409, '조건변경 통보가 기한 안에 도달한 뒤(협상중)에만 에이전시 회신을 반영할 수 있어요. 먼저 통보 도달을 확인해 주세요.');
       }
       if (!['accept', 'reject', 'counter', 'no_reply'].includes(p.reply)) return fail(422, `알 수 없는 회신: ${p.reply}`);
-      if (p.reply === 'counter' && !isPosInt(p.terms && p.terms.fixedFeeKrw) && p.target === CONTRACT_ID) return fail(422, '역제안 고정 피가 필요해요.');
+      if (p.reply === 'counter' && p.target === CONTRACT_ID && !(isObj(p.terms) && isPosInt(p.terms.fixedFeeKrw))) return fail(422, '역제안 고정 피가 필요해요.');
       return ok;
     case 'performance.corrected':
       if (!state.raw.campaigns.some((c) => c.campaign_id === p.campaignId)) return fail(422, `없는 캠페인: ${p.campaignId}`);
@@ -119,24 +134,31 @@ function validateEvent(state, e) {
       return ok;
     case 'gap.answered':
       if (!GAP_IDS.has(p.gapId)) return fail(422, `알 수 없는 공백: ${p.gapId}`);
-      if (typeof p.answer !== 'string' || !p.answer.trim()) return fail(422, '회신 내용이 필요해요.');
+      if (!filled(p.answer)) return fail(422, '회신 내용이 필요해요.');
       if ((p.gapId === 'overdue' || p.gapId === 'feeSchedule') && !ALTERNATIVES[p.gapId].includes(p.value)) {
         return fail(422, `계산에 쓰이는 회신이라 값을 골라야 해요(${ALTERNATIVES[p.gapId].join(', ')}).`);
       }
       return ok;
     case 'opinion.added':
       if (p.itemId !== CONTRACT_ID && !has(state.plans, p.itemId)) return fail(422, `없는 대상: ${p.itemId}`);
-      if (typeof p.text !== 'string' || !p.text.trim()) return fail(422, '의견 내용이 필요해요.');
+      if (!filled(p.text)) return fail(422, '의견 내용이 필요해요.');
       return ok;
     case 'task.updated':
-      if (!state.tasks.some((t) => t.id === p.taskId)) return fail(422, `없는 작업: ${p.taskId}`);
+      {
+        const task = state.tasks.find((t) => t.id === p.taskId);
+        if (!task) return fail(422, `없는 작업: ${p.taskId}`);
+        if (['done', 'cancelled'].includes(task.status)) return fail(409, '이미 끝난 작업이에요.');
+      }
       if (!['sent', 'delivered', 'done', 'cancel'].includes(p.action)) return fail(422, `알 수 없는 처리: ${p.action}`);
-      if (p.action === 'delivered' && !(p.evidence && p.evidence.trim())) return fail(422, '도달 증빙(모의)을 적어 주세요.');
+      if (!optStr(p.evidence)) return fail(422, '증빙은 글자로 적어 주세요.');
+      if (p.action === 'delivered' && !filled(p.evidence)) return fail(422, '도달 증빙(모의)을 적어 주세요.');
       return ok;
     case 'ai.memo':
       if (!has(state.judgments, p.itemId)) return fail(422, `없는 대상: ${p.itemId}`);
       if (p.judgmentVersion !== state.judgments[p.itemId].version) return fail(409, '판정이 바뀌었어요.');
-      if (typeof p.text !== 'string' || !p.text.trim()) return fail(422, '메모 내용이 없어요.');
+      if (!filled(p.text)) return fail(422, '메모 내용이 없어요.');
+      if (!['ai', 'template'].includes(p.mode) || typeof p.valid !== 'boolean') return fail(422, '메모 형식이 틀렸어요.');
+      if (p.aiRejected != null && !(isObj(p.aiRejected) && Array.isArray(p.aiRejected.unknown))) return fail(422, '메모 형식이 틀렸어요.');
       return ok;
     case 'ai.parse':
       return ok;

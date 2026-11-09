@@ -38,7 +38,7 @@ test('가정 의존 판정 → 가정별 확인 요청(담당 재무팀, 대상 
 
 test('해지 결정 → 계약 담당 해지 통보 작업(기한 7/17), 도달 처리 가능', () => {
   const s = run([decide('CT-INF-001', 'group_ceo', 'terminate')]);
-  const t = byId(s, 'notice_terminate:CT-INF-001');
+  const t = byId(s, 'notice_terminate:CT-INF-001:1');
   assert.equal(t.owner, 'contract_mgr');
   assert.equal(t.due, '2026-07-17');
   const v = validateEvent(s, { type: 'task.updated', actor: 'contract_mgr', payload: { taskId: t.id, action: 'delivered', evidence: '수령 확인(모의)' } });

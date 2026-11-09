@@ -11,11 +11,6 @@ function onDayPlans(state, day) {
     if (FINAL.has(plan.status)) continue;
     const approvedOk = (plan.status === 'approved' || (plan.status === 'conditional' && plan.agreement && plan.agreement.accepted)) && !plan.flags.frozen;
 
-    // 운영 기한: 집행일이 확정기한보다 빠르면 집행일까지 필요한 승인이 있어야 한다.
-    if (plan.settlement_date < plan.contract_deadline && day >= plan.settlement_date && !approvedOk) {
-      plan.flags.blocked = true;
-    }
-
     // 확정기한 다음 날: 결정대로 확정, 미결정·미합의는 자동확정(철회 불가)
     if (day > plan.contract_deadline) {
       if (approvedOk && plan.status === 'approved') {

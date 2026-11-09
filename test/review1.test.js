@@ -11,7 +11,7 @@ const B = buildBaseline(loadRaw());
 const E = (type, payload, actor = 'finance') => ({ type, payload, actor });
 const D = (id, decision, actor = 'group_ceo', extra = {}) => (s) => E('decision.made', { itemId: id, decision, judgmentVersion: s.judgments[id].version, reason: '재현', ...extra }, actor);
 const T = (to) => E('clock.advanced', { to });
-const N = (kind, action) => E('task.updated', { taskId: `notice_${kind}:CT-INF-001`, action, evidence: '모의 수령증' }, 'contract_mgr');
+const N = (kind, action) => E('task.updated', { taskId: `notice_${kind}:CT-INF-001:1`, action, evidence: '모의 수령증' }, 'contract_mgr');
 const X = (reply) => E('external.reply', { target: 'CT-INF-001', reply }, 'contract_mgr');
 const change = D('CT-INF-001', 'change', 'group_ceo', { terms: { fixedFeeKrw: 2800000000 }, conditions: '성과 피 확인' });
 

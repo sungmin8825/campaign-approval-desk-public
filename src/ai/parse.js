@@ -22,7 +22,7 @@ const PARSE_SCHEMA = {
 };
 
 const SHAPES = `사건 종류와 payload 모양(JSON):
-- finance.reforecast(재무 재전망): 항상 {"changes":[변경, ...]} 로 감싼다. 변경은 {"kind":"terms_change","channelId":"CH-03","fromDays":90,"toDays":120,"label":"..."} 또는 {"kind":"outflow"|"inflow","date":"YYYY-MM-DD","amountKrw":정수,"label":"...","source":"finance"|"operating"|"group_support","certainty":"confirmed"|"unconfirmed"}
+- finance.reforecast(재무 재전망): 항상 {"changes":[변경, ...]} 로 감싼다. 변경은 {"kind":"terms_change","channelId":"CH-03","fromDays":90,"toDays":120,"label":"..."} 또는 {"kind":"outflow"|"inflow","date":"YYYY-MM-DD","amountKrw":정수,"label":"...","source":"finance"|"operating"|"group_support","certainty":"confirmed"|"unconfirmed"} 또는 특정 매출채권 만기 변경 {"kind":"ar_shift","arIds":["MAR-nnnn",...],"toDate":"YYYY-MM-DD","label":"...","certainty":"confirmed"|"unconfirmed"} (채권 ID 는 아래 매출채권 목록에서 고른다)
 - external.reply(외부 회신): {"target":"CT-INF-001" 또는 "PLAN-nnn","reply":"accept"|"reject"|"counter"|"no_reply","terms":{"fixedFeeKrw":정수}(역제안일 때)}
 - plan.corrected(기안 정정): {"planId":"PLAN-nnn","settlement_date":"YYYY-MM-DD"?,"requested_budget_krw":정수?,"note":"..."}
 - policy.changed(정책 변경): {"key":"campaignItemLimit"|"campaignBundleLimit"|"contractLimit","value":정수,"resolved":true|false} — 이사회 결의가 명시된 경우만 resolved=true(그때 actor=group_ceo)
@@ -39,9 +39,10 @@ function context(state) {
   const channels = state.raw.channels.map((c) => `${c.channel_id} ${c.channel_name} 파트너 ${c.partner_code} 결제 ${c.payment_terms_days}일`).join('\n');
   const assumptions = Object.keys(ALTERNATIVES).map((k) => `${k}(${ASSUMPTION_INFO[k].label}): ${ALTERNATIVES[k].join(', ')} / 현재 ${state.assumptions[k]}`).join('\n');
   const gaps = GAPS.map((g) => `${g.id}: ${g.title}`).join('\n');
+  const ar = state.raw.ar.filter((r) => r.outstanding_krw > 0).map((r) => `${r.ar_id} ${r.channel_id} 만기 ${r.due_date} 잔액 ${r.outstanding_krw}`).join('\n');
   return `업무일 ${state.bizDate}. 전속계약 CT-INF-001(혜인 INF-001, 연 28억원, 통보 기한 2026-07-17, 만료 2026-08-31) 상태 ${state.contract.status}.
 LC-0001(CH-03) 매출채권은 이미 90일 조건으로 만기가 잡혀 있다(마스터는 45일).
-기안:\n${plans}\n채널:\n${channels}\n가정:\n${assumptions}\n정보 공백:\n${gaps}\n정책 기본값: ${JSON.stringify(DEFAULT_POLICY)}`;
+기안:\n${plans}\n채널:\n${channels}\n매출채권(미회수):\n${ar}\n가정:\n${assumptions}\n정보 공백:\n${gaps}\n정책 기본값: ${JSON.stringify(DEFAULT_POLICY)}`;
 }
 
 function prompt(text, state) {
@@ -72,6 +73,28 @@ function warningsFor(event) {
   return w;
 }
 
+// 불확실한 해석은 확정 사실로 반영하지 않는다: 가정·시나리오로 낮추거나, 사실을 닫는 사건이면 막는다.
+const CLOSES_FACT = new Set(['gap.answered', 'external.reply', 'plan.corrected', 'bundle.resubmitted', 'clock.advanced']);
+function downgradeUncertain(event) {
+  const p = event.payload || {};
+  const notes = [];
+  const errors = [];
+  if (event.type === 'assumption.changed' && p.confirmed !== false) {
+    p.confirmed = false;
+    notes.push('해석이 불확실해서 확인값이 아닌 [가정]으로 낮췄어요 — 확인되면 다시 입력해 주세요(R14 대안 유지).');
+  }
+  if (event.type === 'finance.reforecast' && Array.isArray(p.changes)) {
+    if (p.changes.some((c) => c && c.certainty !== 'unconfirmed')) notes.push('해석이 불확실해서 재전망 항목을 미확정으로 낮췄어요 — 불리한 것은 시나리오로만, 유리한 것은 반영하지 않아요.');
+    for (const c of p.changes) if (c && typeof c === 'object') c.certainty = 'unconfirmed';
+  }
+  if (event.type === 'policy.changed' && p.resolved) {
+    p.resolved = false;
+    notes.push('해석이 불확실해서 결의 전 정책안(시나리오)으로 낮췄어요.');
+  }
+  if (CLOSES_FACT.has(event.type)) errors.push('해석이 불확실해서 이 사건(사실을 확정하는 입력)은 반영할 수 없어요 — 빠진 정보를 채워 다시 입력해 주세요.');
+  return { notes, errors };
+}
+
 // 모델이 정해진 모양을 조금 벗어나도(예: 재전망 변경을 changes 로 감싸지 않음) 같은 뜻이면 바로잡는다.
 function normalize(type, payload) {
   if (type === 'finance.reforecast' && payload && !Array.isArray(payload.changes) && payload.kind) {
@@ -96,6 +119,8 @@ async function parseEventText(text, state, { llm }) {
     return { ok: false, error: 'parse_failed', model: r.model };
   }
   const event = { type: out.type, actor: out.actor, payload: normalize(out.type, payload), sourceKind: '면접입력(AI 해석)' };
+  const uncertain = Boolean(out.uncertain);
+  const down = uncertain ? downgradeUncertain(event) : { notes: [], errors: [] };
   const v = validateEvent(state, event);
   return {
     ok: true,
@@ -103,10 +128,10 @@ async function parseEventText(text, state, { llm }) {
     input: text,
     event,
     explanation: out.explanation,
-    uncertain: Boolean(out.uncertain),
+    uncertain,
     missing: out.missing || [],
-    warnings: warningsFor(event),
-    errors: v.ok ? [] : [v.message],
+    warnings: [...down.notes, ...warningsFor(event)],
+    errors: [...down.errors, ...(v.ok ? [] : [v.message])],
   };
 }
 

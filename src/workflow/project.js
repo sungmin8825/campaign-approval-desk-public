@@ -34,6 +34,7 @@ function initialState(baseline) {
     assumptions: { ...DEFAULT_ASSUMPTIONS },
     assumptionStatus: {},
     overlays: [],
+    scenarioOverlays: [], // 미확정 불리 정보(연기 요청·추가 유출 예상) — 기본 전망에는 넣지 않고 R14 시나리오로만
     perfAdjustments: [],
     perf: baseline.perfDefault,
     perfKey: 'default',
@@ -72,6 +73,7 @@ function recompute(state) {
     assumptions: state.assumptions,
     assumptionStatus: state.assumptionStatus,
     overlays: state.overlays,
+    scenarioOverlays: state.scenarioOverlays,
     policy: state.policy,
     policyScenario: state.policyScenario,
   });
@@ -92,6 +94,18 @@ function recompute(state) {
     }
     state.history.push({ seq: state.seq, bizDate: state.bizDate, kind: 'judgment', itemId: id, from: before[id].effective.level, to: j.effective.level, version: j.version });
   }
+  refreshBlocked(state);
+}
+
+// 집행차단은 현재 사실로 계산한다: 집행일(영업일 보정)이 지났거나 오늘인데, 확정기한 전 집행이고, 유효한 승인이 없으면 차단.
+function refreshBlocked(state) {
+  for (const plan of Object.values(state.plans)) {
+    const outflow = dates.nextBusinessDay(plan.settlement_date);
+    const approvedOk = (['approved', 'confirmed', 'auto_confirmed'].includes(plan.status) || (plan.status === 'conditional' && plan.agreement && plan.agreement.accepted)) && !plan.flags.frozen;
+    const blocked = plan.status !== 'rejected' && plan.settlement_date < plan.contract_deadline && outflow <= state.bizDate && !approvedOk;
+    if (blocked && !plan.flags.blocked) plan.log.push({ kind: 'blocked', at: state.bizDate });
+    plan.flags.blocked = blocked;
+  }
 }
 
 const APPLY = {
@@ -102,11 +116,15 @@ const APPLY = {
     const plan = state.plans[p.itemId];
     plan.approvals.push(entry);
     plan.flags.stale = false;
-    if (p.decision === 'approve' && ['confirmed', 'auto_confirmed'].includes(plan.status)) {
-      // 이미 확정된 건의 상위 추가 승인: 확정 상태는 유지하고 집행 동결만 푼다.
-      plan.flags.elevate = false;
-      plan.flags.frozen = false;
-      plan.flags.blocked = false;
+    if (['confirmed', 'auto_confirmed'].includes(plan.status)) {
+      // 이미 확정된 건(철회 불가)의 상위 추가 결재: 승인이면 동결 해제, 보류면 확정 유지 + 동결 유지.
+      if (p.decision === 'approve') {
+        plan.flags.elevate = false;
+        plan.flags.frozen = false;
+      } else {
+        plan.flags.frozen = true;
+        plan.holdReason = p.reason;
+      }
     } else if (p.decision === 'approve') {
       plan.status = 'approved';
       plan.flags.elevate = false;
@@ -162,7 +180,17 @@ const APPLY = {
         });
         continue;
       }
-      state.overlays.push({ ...c, label: c.label || '[재전망] 재무팀 입력', source: c.source || 'finance', seq: e.seq });
+      const unconfirmed = c.certainty === 'unconfirmed';
+      const favorable = (c.kind === 'terms_change' && c.toDays < c.fromDays)
+        || (c.kind === 'ar_shift' && state.raw.ar.some((r) => c.arIds.includes(r.ar_id) && c.toDate < r.due_date));
+      if (unconfirmed && favorable) {
+        state.rejected.push({ seq: e.seq, rule: 'R13', change: c, reason: '미확정 유리 정보(회수 앞당김)는 확정 전망에 넣지 않는다 — 확인되면 다시 입력' });
+        continue;
+      }
+      const item = { ...c, label: c.label || '[재전망] 재무팀 입력', source: c.source || 'finance', seq: e.seq };
+      // 미확정 불리 정보는 기본 전망 대신 시나리오로 — 승인권자는 높은 쪽으로(R14)
+      if (unconfirmed) state.scenarioOverlays.push(item);
+      else state.overlays.push(item);
     }
   },
   'external.reply'(state, e) {

@@ -27,13 +27,23 @@ function planFacts(state, id, r) {
 }
 
 function contractFacts(state, r) {
+  const c = state.contract;
+  const perf = state.perf.byInfluencer[state.contractFacts.influencerId];
   return {
     base: r.base.level,
     effective: r.effective.level,
     rules: r.effective.reasons.map((x) => x.rule),
-    status: state.contract.status,
-    terms: state.contract.terms,
-    gaps: ['perfFee', 'feeSchedule', 'contractText'].map((g) => (state.gapAnswers[g] ? 'answered' : 'open')),
+    dependsOn: r.dependsOn,
+    alternatives: r.alternatives.map((a) => `${a.key}=${a.value}:${a.level}`),
+    status: c.status,
+    terms: c.terms,
+    proposed: c.proposed || null,
+    counter: c.counter || null,
+    notice: c.notice ? [c.notice.no, c.notice.kind, c.notice.deliveredAt] : null,
+    // 결정 근거가 되는 값 자체 — 회신 내용·지급 방식·성과가 바뀌면 새 판정
+    gaps: ['perfFee', 'feeSchedule', 'contractText'].map((g) => state.gapAnswers[g] || null),
+    feeSchedule: [state.assumptions.feeSchedule, (state.assumptionStatus || {}).feeSchedule || null],
+    perf: perf ? [perf.rankProfit, perf.rankRoas, Math.round(perf.profitAfterSpend)] : null,
   };
 }
 

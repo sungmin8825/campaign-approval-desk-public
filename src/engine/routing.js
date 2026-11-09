@@ -41,9 +41,9 @@ function routeContract(contract, { policy }) {
 const UNCERTAIN = new Set(['received', 'pending', 'notice_pending', 'negotiating', 'effect_unknown']);
 
 // contractOverride: 'renewed' 면 갱신 시나리오(고정 피 지급 포함)로 계산
-function windowsFor(input, assumptions, contractOverride) {
+function windowsFor(input, assumptions, contractOverride, baseOverlays = input.overlays) {
   const contract = contractOverride ? { ...input.contract, status: contractOverride } : input.contract;
-  const overlays = [...input.overlays, ...contractOutflows(contract, assumptions)];
+  const overlays = [...baseOverlays, ...contractOutflows(contract, assumptions)];
   const cash = simulateCash(input.raw, { assumptions, overlays });
   return { cash, windows: findWindows(cash.days, cash.covenantMin) };
 }
@@ -54,34 +54,43 @@ function bundleControlTotal(bundle, plans) {
   return Math.max(bundle.total, current);
 }
 
-// 판정에 영향을 주는 가정·시나리오의 대안. 수수료 기준은 승인권자가 아니라 성과에만 영향.
-function alternativeSets(input) {
-  const sets = [];
+// 판정에 영향을 주는 미확정 요소(차원)를 모두 조합해 본다 — 하나씩만 바꾸면 조합에서 생기는 하회를 놓친다.
+// 차원: 연체 처리 · 계약 결과/고정 피 지급 방식 · 결의 전 정책안 · 미확정 불리 정보(연기 요청·추가 유출)
+function dimensions(input) {
+  const dims = [];
   const feeConfirmed = input.assumptionStatus.feeSchedule === 'confirmed';
+  const feeOptions = feeConfirmed ? [input.assumptions.feeSchedule] : ALTERNATIVES.feeSchedule;
   if (input.assumptionStatus.overdue !== 'confirmed') {
-    for (const value of ALTERNATIVES.overdue) {
-      if (value === input.assumptions.overdue) continue;
-      sets.push({ keys: ['overdue'], label: `overdue=${value}`, assumptions: { ...input.assumptions, overdue: value } });
-    }
+    dims.push(ALTERNATIVES.overdue.map((v) => ({ keys: v === input.assumptions.overdue ? [] : ['overdue'], label: `연체=${v}`, apply: (c) => { c.assumptions.overdue = v; } })));
   }
-  if (isRenewed(input.contract) && !feeConfirmed) {
-    for (const value of ALTERNATIVES.feeSchedule) {
-      if (value === input.assumptions.feeSchedule) continue;
-      sets.push({ keys: ['feeSchedule'], label: `feeSchedule=${value}`, assumptions: { ...input.assumptions, feeSchedule: value } });
-    }
-  }
-  // 계약 결과가 불확실하면(결정 전·협상중·효력 미확인) 갱신 시나리오를 함께 본다 — 기한을 넘기면 자동 갱신이 기본값이다.
   if (UNCERTAIN.has(input.contract.status)) {
-    const options = feeConfirmed ? [input.assumptions.feeSchedule] : ALTERNATIVES.feeSchedule;
-    for (const value of options) {
-      const keys = ['contractOutcome'];
-      if (!feeConfirmed) keys.push('feeSchedule');
-      sets.push({ keys, label: `계약 갱신·${value}`, contractOverride: 'renewed', assumptions: { ...input.assumptions, feeSchedule: value } });
-    }
+    // 계약 결과가 불확실하면 '갱신 안 됨(현재)'과 '갱신 × 지급 방식'을 모두 본다 — 기한을 넘기면 자동 갱신이 기본값이다.
+    const opts = [{ keys: [], label: '계약 미갱신', apply: () => {} }];
+    for (const v of feeOptions) opts.push({ keys: feeConfirmed ? ['contractOutcome'] : ['contractOutcome', 'feeSchedule'], label: `계약 갱신·${v}`, apply: (c) => { c.contractOverride = 'renewed'; c.assumptions.feeSchedule = v; } });
+    dims.push(opts);
+  } else if (isRenewed(input.contract) && !feeConfirmed) {
+    dims.push(ALTERNATIVES.feeSchedule.map((v) => ({ keys: v === input.assumptions.feeSchedule ? [] : ['feeSchedule'], label: `지급=${v}`, apply: (c) => { c.assumptions.feeSchedule = v; } })));
   }
-  // 결의되지 않은 정책 변경은 시나리오로만 — 원본 통제를 낮추지 않는다(A05 §6).
   if (input.policyScenario && Object.keys(input.policyScenario).length) {
-    sets.push({ keys: ['policy'], label: `정책안 ${Object.entries(input.policyScenario).map(([k, v]) => `${k}=${v}`).join(',')}`, policy: { ...input.policy, ...input.policyScenario }, assumptions: input.assumptions });
+    const label = `정책안 ${Object.entries(input.policyScenario).map(([k, v]) => `${k}=${v}`).join(',')}`;
+    dims.push([{ keys: [], label: '현행 정책', apply: () => {} }, { keys: ['policy'], label, apply: (c) => { c.policy = { ...input.policy, ...input.policyScenario }; } }]);
+  }
+  if (input.scenarioOverlays && input.scenarioOverlays.length) {
+    dims.push([{ keys: [], label: '미확정 불리 정보 제외', apply: () => {} }, { keys: ['unconfirmedAdverse'], label: '미확정 불리 정보 포함', apply: (c) => { c.overlays = [...c.overlays, ...input.scenarioOverlays]; } }]);
+  }
+  return dims;
+}
+
+function alternativeSets(input) {
+  let combos = [[]];
+  for (const dim of dimensions(input)) combos = combos.flatMap((c) => dim.map((o) => [...c, o]));
+  const sets = [];
+  for (const combo of combos) {
+    const keys = [...new Set(combo.flatMap((o) => o.keys))];
+    if (keys.length === 0) continue; // 기본 조합은 이미 계산
+    const ctx = { assumptions: { ...input.assumptions }, contractOverride: null, policy: input.policy, overlays: input.overlays };
+    combo.forEach((o) => o.apply(ctx));
+    sets.push({ keys, label: combo.filter((o) => o.keys.length).map((o) => o.label).join(' + '), ...ctx });
   }
   return sets;
 }
@@ -99,14 +108,18 @@ function routeAll(input) {
   items[CONTRACT_ID] = { base: contractBase, effective: contractBase, dependsOn: [], alternatives: [] };
 
   const alts = [];
-  for (const set of alternativeSets(input)) {
-    const alt = windowsFor(input, set.assumptions, set.contractOverride);
+  // 가정 수가 적은 조합부터 본다. 더 작은 조합이 이미 같은 결과를 내면 큰 조합은 중복이라 기록하지 않는다
+  // (그 건과 무관한 가정이 '가정 의존'으로 붙거나, 무관한 가정 변경으로 판정 버전이 바뀌지 않게).
+  const sets = alternativeSets(input).sort((x, y) => x.keys.length - y.keys.length);
+  for (const set of sets) {
+    const alt = windowsFor(input, set.assumptions, set.contractOverride, set.overlays);
     alts.push({ key: set.keys.join('+'), value: set.label, windows: alt.windows });
     for (const [id, plan] of Object.entries(input.plans)) {
       const r = routePlan(plan, ctx(alt.windows, plan, set.policy || input.policy));
       const it = items[id];
       if (r.level !== it.base.level) {
-        it.alternatives.push({ key: set.keys.join('+'), value: set.label, level: r.level });
+        if (it.alternatives.some((a) => a.level === r.level && a.keys.every((k) => set.keys.includes(k)))) continue;
+        it.alternatives.push({ key: set.keys.join('+'), keys: set.keys, value: set.label, level: r.level });
         for (const k of set.keys) if (!it.dependsOn.includes(k)) it.dependsOn.push(k);
         if (r.level > it.effective.level) {
           it.effective = {

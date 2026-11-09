@@ -51,6 +51,11 @@ const ASSUMPTION_INFO = {
     owner: 'group_ceo',
     values: {},
   },
+  unconfirmedAdverse: {
+    label: '미확정 불리 정보(연기 요청·추가 유출 예상)',
+    owner: 'finance',
+    values: { excluded: '기본 전망에서 제외', included: '포함(불리 시나리오)' },
+  },
   costFeeBase: {
     label: '채널 수수료 기준',
     owner: 'finance',

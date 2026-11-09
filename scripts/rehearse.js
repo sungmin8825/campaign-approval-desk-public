@@ -50,9 +50,11 @@ async function main() {
       if (pv.statusChanged.length) lines.push(`- 상태 변화: ${pv.statusChanged.map((c) => `${c.id} ${c.from}→${c.to}`).join(', ')}`);
       if (pv.contract.from !== pv.contract.to) lines.push(`- 계약: ${pv.contract.from} → ${pv.contract.to}`);
       if (pv.rejected.length) lines.push(`- 거부: ${pv.rejected.map((x) => `${x.rule} ${x.reason}`).join(' / ')}`);
+      if ((pv.alreadyConservative || []).length) lines.push(`- 이미 보수 상신 중: ${pv.alreadyConservative.map((x) => `${x.id} ${LV[x.base]}→${LV[x.effective]}`).join(', ')}`);
+      for (const sc of pv.scenarios || []) lines.push(`- 시나리오 ${sc.label}: 하회 ${win(sc.windows)}`);
     }
-    if (!(p.errors || []).length) {
-      const applied = await call('/api/events', parsed.cookie, { ...p.event, requestKey: `rh-apply-${it.id}-${Date.now()}` });
+    if (!(p.errors || []).length && parsed.body.parseSeq) {
+      const applied = await call(`/api/parse/${parsed.body.parseSeq}/apply`, parsed.cookie, {});
       lines.push(`- 반영: HTTP ${applied.status}${applied.body.error ? ` ${applied.body.error}` : ''}${applied.body.state ? ` → 업무일 ${applied.body.state.meta.bizDate}, 결재 대기 CEO ${applied.body.state.counts.pendingByLevel[2]}·대표 ${applied.body.state.counts.pendingByLevel[1]}·마케팅 ${applied.body.state.counts.pendingByLevel[0]}, 경고 ${applied.body.state.warnings.length}` : ''}`);
     }
     lines.push('');

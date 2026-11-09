@@ -15,6 +15,7 @@ function simulateCash(raw, { assumptions, overlays = [] }) {
   };
 
   const termsChanges = overlays.filter((o) => o.kind === 'terms_change');
+  const arShifts = overlays.filter((o) => o.kind === 'ar_shift');
   const overdue = assumptions.overdue;
 
   for (const r of raw.ar) {
@@ -24,7 +25,9 @@ function simulateCash(raw, { assumptions, overlays = [] }) {
     for (const t of termsChanges) {
       if (r.channel_id === t.channelId && days === t.fromDays) days = t.toDays;
     }
-    const due = dates.addDays(r.invoice_date, days);
+    let due = dates.addDays(r.invoice_date, days);
+    // 특정 채권 만기 연기(거래처 요청 등) — 사건 순서대로, 마지막 것이 적용된다.
+    for (const sh of arShifts) if (sh.arIds.includes(r.ar_id)) due = sh.toDate;
     if (due < HORIZON.start) {
       if (overdue === 'all_at_start') add(HORIZON.start, r.outstanding_krw, `연체 채권 ${r.ar_id}`, 'fin_ar_aging_ms');
       continue;

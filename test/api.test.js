@@ -106,7 +106,7 @@ test('AI 판단 메모 생성 → ai.memo 사건 기록, 현재 판정 버전에
 test('AI 호출 상한을 넘으면 템플릿으로 대체하고 사유(daily_limit)를 남김', async () => {
   const { createLimiter } = require('../src/ai/limiter');
   let calls = 0;
-  const llm = async () => { calls += 1; return { ok: true, model: 'fake-claude', text: '{"recommendation":"hold","memo":"요청액 18,962,703원 [amount]."}' }; };
+  const llm = async () => { calls += 1; return { ok: true, model: 'fake-claude', text: '{"recommendation":"hold","memo":"요청액 {{amount}}."}' }; };
   const server = await start({ port: 0, store: createStore({}), ai: { llm, limiter: createLimiter({ perWorkspace: 1, globalDaily: 10 }) } });
   const base = `http://127.0.0.1:${server.address().port}`;
   try {
@@ -144,11 +144,58 @@ test('자유 문장 해석 → 미리보기(반영 전), ai.parse 기록, 확인
     assert.ok(!res.body.preview.changed.some((c) => c.id === 'PLAN-024'));
     assert.equal(res.body.state.meta.seq, 1); // ai.parse 만 기록, 아직 반영 안 됨
     assert.equal(res.body.state.cash.windows[0].end, '2026-08-21');
-    const applied = await post(base, a.cookie, '/api/events', { ...res.body.parse.event, requestKey: 'apply-1' });
+    // 반영은 서버에 기록된 해석 그대로(클라이언트가 내용을 바꿔 보낼 수 없음)
+    assert.equal(res.body.parseSeq, 1);
+    const applied = await post(base, a.cookie, `/api/parse/${res.body.parseSeq}/apply`, {});
     assert.equal(applied.r.status, 200);
     assert.equal(applied.body.state.cash.windows[0].end, '2026-08-28');
+    assert.equal(applied.body.state.history.filter((h) => h.kind === 'event').pop().sourceKind, '면접입력(AI 해석)');
+    const again = await post(base, a.cookie, `/api/parse/${res.body.parseSeq}/apply`, {});
+    assert.equal(again.r.status, 409);
     const empty = await post(base, a.cookie, '/api/parse', { text: '   ', requestKey: 'parse-2' });
     assert.equal(empty.r.status, 422);
+  } finally {
+    await new Promise((r) => server.close(r));
+  }
+});
+
+test('R2-8 일반 사건 API 로 AI 기록·시스템 사건·AI 해석 출처를 위조할 수 없다', async () => {
+  await withServer(async (base) => {
+    const a = await getState(base);
+    const memo = { itemId: 'PLAN-001', judgmentVersion: 1, text: '위조', mode: 'ai', valid: true, recommendation: 'approve' };
+    assert.equal((await post(base, a.cookie, '/api/events', { type: 'ai.memo', actor: 'system', payload: memo, requestKey: 'f1' })).r.status, 403);
+    assert.equal((await post(base, a.cookie, '/api/events', { type: 'ai.memo', actor: 'marketing', payload: memo, requestKey: 'f2' })).r.status, 403);
+    const op = await post(base, a.cookie, '/api/events', { type: 'opinion.added', actor: 'marketing', payload: { itemId: 'PLAN-001', text: '의견' }, requestKey: 'f3', sourceKind: '면접입력(AI 해석)' });
+    assert.equal(op.r.status, 200);
+    assert.equal(op.body.state.history.filter((h) => h.kind === 'event').pop().sourceKind, '면접입력');
+  });
+});
+
+test('R2-10 준비 상태 응답은 저장소 오류 원문을 싣지 않는다', async () => {
+  const store = createStore({});
+  store.lastError = 'connect ECONNREFUSED postgres://user:secret@db:5432';
+  const server = await start({ port: 0, store });
+  try {
+    const r = await fetch(`http://127.0.0.1:${server.address().port}/readyz`);
+    const body = await r.json();
+    assert.equal(body.error, '저장소 연결 실패');
+    assert.ok(!JSON.stringify(body).includes('secret'));
+  } finally {
+    await new Promise((r) => server.close(r));
+  }
+});
+
+test('R2-7 AI 해석 뒤 다른 변경이 먼저 반영되면 옛 해석은 반영하지 않는다', async () => {
+  const { createLimiter } = require('../src/ai/limiter');
+  const llm = async () => ({ ok: true, model: 'fake', text: JSON.stringify({ type: 'opinion.added', actor: 'finance', payload_json: JSON.stringify({ itemId: 'PLAN-001', text: '재무 의견' }), explanation: '의견', uncertain: false, missing: [] }) });
+  const server = await start({ port: 0, store: createStore({}), ai: { llm, limiter: createLimiter({ perWorkspace: 5, globalDaily: 10 }) } });
+  const base = `http://127.0.0.1:${server.address().port}`;
+  try {
+    const a = await getState(base);
+    const res = await post(base, a.cookie, '/api/parse', { text: '재무 의견 남김', requestKey: 'p1' });
+    await post(base, a.cookie, '/api/events', { type: 'clock.advanced', actor: 'finance', payload: { to: '2026-07-02' }, requestKey: 'c1' });
+    const applied = await post(base, a.cookie, `/api/parse/${res.body.parseSeq}/apply`, {});
+    assert.equal(applied.r.status, 409);
   } finally {
     await new Promise((r) => server.close(r));
   }

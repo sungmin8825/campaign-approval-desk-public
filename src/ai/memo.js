@@ -126,6 +126,27 @@ function validateNumbers(text, facts) {
   return { ok: unknown.length === 0, unknown };
 }
 
+// ---- AI 메모: 숫자는 직접 쓰지 못하고 {{사실키}} 로만 — 서버가 값으로 바꾼다 ----
+// 그럴듯한 허위 수치(2026억원, +0.20, 1위)가 우연히 허용 숫자와 겹쳐 통과하는 일을 막는다.
+const PH = /\{\{\s*([A-Za-z]+)\s*\}\}/g;
+function renderAiMemo(text, facts) {
+  const F = new Map(facts.map((f) => [f.key, f]));
+  const unknown = [];
+  const keys = [];
+  const rendered = text.replace(PH, (m, k) => {
+    if (!F.has(k)) { unknown.push(`{{${k}}}`); return m; }
+    keys.push(k);
+    return F.get(k).display;
+  });
+  // 남은 글에는 숫자가 없어야 한다(규칙 번호 R1~R15·자료 A05·기안/계약 ID 는 제외)
+  const rest = text
+    .replace(PH, ' ')
+    .replace(/\b[RA]\d{1,2}\b/g, ' ')
+    .replace(/\b[A-Z]{2,4}(?:-[A-Z]{2,4})?-\d{3,4}\b/g, ' ');
+  for (const m of rest.match(/\d+(?:[.,]\d+)*/g) || []) unknown.push(strip(m));
+  return { ok: unknown.length === 0 && keys.length > 0, unknown, text: rendered, keys: [...new Set(keys)] };
+}
+
 // ---- 템플릿(규칙 기반) 메모: AI 미연결·검증 실패 때 대신 쓴다 ----
 function templateMemo(state, itemId, facts) {
   const F = Object.fromEntries(facts.map((f) => [f.key, f]));
@@ -173,11 +194,11 @@ function parseLLM(text) {
 function prompt(itemId, facts, feedback) {
   const system = [
     '너는 Masil Commerce 결재 보조 AI 다. 결재권자가 읽을 판단 메모를 한국어로 쓴다.',
-    '규칙: 1) 아래 사실 목록에 있는 숫자만 쓴다. 새 숫자를 계산하거나 지어내지 않는다. 2) 필요 승인권자는 규칙 엔진이 정했다 — 바꾸거나 다른 권자를 권하지 않는다.',
-    '3) 근거 문장 끝에 사실 키를 [키] 로 붙인다. 4) 마케팅 표본 성과는 비중·순위로만 말하고 회사 전체 금액으로 환산하지 않는다. 5) [가정]·미확인 항목은 그렇다고 밝힌다.',
+    '규칙: 1) 숫자(금액·비율·순위·날짜)는 절대 직접 쓰지 않는다. 사실 목록의 값이 필요하면 {{키}} 로 적는다(예: 요청액 {{amount}}, 승인권자 {{authority}}). 서버가 값으로 바꾼다. 규칙 번호(R1~R15)와 기안·계약 ID 외의 숫자가 있으면 메모 전체가 거부된다.',
+    '2) 필요 승인권자는 규칙 엔진이 정했다 — 바꾸거나 다른 권자를 권하지 않는다. 3) 새 숫자를 계산하거나 지어내지 않는다. 4) 마케팅 표본 성과는 비중·순위로만 말하고 회사 전체 금액으로 환산하지 않는다. 5) [가정]·미확인 항목은 그렇다고 밝힌다.',
     `6) 출력은 JSON 하나: {"recommendation": "${RECS.join('|')}", "memo": "4~7문장"}.`,
   ].join('\n');
-  const user = `대상: ${itemId}\n사실 목록(키 | 이름 | 값 | 출처):\n${facts.map((f) => `${f.key} | ${f.label} | ${f.display} | ${f.source}`).join('\n')}${feedback ? `\n\n직전 메모에 사실 목록에 없는 숫자(${feedback.join(', ')})가 있었다. 사실 목록의 숫자만 써서 다시 써라.` : ''}`;
+  const user = `대상: ${itemId}\n사실 목록(키 | 이름 | 값 | 출처):\n${facts.map((f) => `${f.key} | ${f.label} | ${f.display} | ${f.source}`).join('\n')}${feedback ? `\n\n직전 메모가 거부됐다(직접 쓴 숫자 또는 없는 키: ${feedback.join(', ')}). 숫자는 쓰지 말고 {{키}} 만 써서 다시 써라.` : ''}`;
   return [{ role: 'system', content: system }, { role: 'user', content: user }];
 }
 
@@ -193,9 +214,9 @@ async function generateMemo(state, itemId, { llm }) {
       if (!r.ok) { aiError = r.error; break; }
       const parsed = parseLLM(r.text);
       if (!parsed) { aiError = 'parse_failed'; feedback = null; continue; }
-      const check = validateNumbers(parsed.memo, facts);
+      const check = renderAiMemo(parsed.memo, facts);
       if (check.ok) {
-        return { ...base, mode: 'ai', model: r.model, recommendation: parsed.recommendation, recommendationLabel: REC_LABEL[parsed.recommendation], text: parsed.memo, valid: true, attempts: attempt };
+        return { ...base, mode: 'ai', model: r.model, recommendation: parsed.recommendation, recommendationLabel: REC_LABEL[parsed.recommendation], text: check.text, rawText: parsed.memo, keysUsed: check.keys, valid: true, attempts: attempt };
       }
       aiRejected = { unknown: check.unknown, model: r.model, attempt };
       feedback = check.unknown;
@@ -205,4 +226,4 @@ async function generateMemo(state, itemId, { llm }) {
   return { ...base, mode: 'template', model: null, recommendation: t.rec, recommendationLabel: REC_LABEL[t.rec], text: t.text, valid: validateNumbers(t.text, facts).ok, aiRejected, aiError };
 }
 
-module.exports = { buildFacts, validateNumbers, generateMemo, templateMemo, REC_LABEL, MEMO_SCHEMA };
+module.exports = { buildFacts, validateNumbers, renderAiMemo, generateMemo, templateMemo, REC_LABEL, MEMO_SCHEMA };

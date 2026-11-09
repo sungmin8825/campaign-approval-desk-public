@@ -53,6 +53,23 @@ function previewImpact(baseline, events, candidate) {
     if (before.plans[id].status !== p.status) statusChanged.push({ id, from: before.plans[id].status, to: p.status });
   }
   const beforeTasks = new Set(before.tasks.map((t) => t.id));
+  // 입력이 건드리는 가정 — 이미 그 가정 때문에 높은 쪽으로 올라가 있는 건은 '변화 없음'이 아니라 '이미 보수 반영'
+  const p = candidate.payload || {};
+  const touched = ['assumption.changed', 'gap.answered'].includes(candidate.type) ? [p.key || p.gapId] : null;
+  const related = (keys) => !touched || keys.some((k) => touched.includes(k) || (touched.includes('feeSchedule') && k === 'contractOutcome'));
+  const alreadyConservative = Object.entries(after.judgments)
+    .filter(([id, j]) => j.effective.level > j.base.level && related(j.dependsOn) && !changed.some((c) => c.id === id))
+    .map(([id, j]) => ({ id, base: j.base.level, effective: j.effective.level, dependsOn: j.dependsOn }));
+  const sig = (ws) => ws.map((w) => `${w.start}~${w.end}`).join(',');
+  const baseSig = sig(after.route.windows);
+  const seen = new Set();
+  const scenarios = [];
+  for (const a of after.route.alternatives || []) {
+    const s = sig(a.windows);
+    if (s === baseSig || seen.has(s) || !related(a.key.split('+'))) continue;
+    seen.add(s);
+    scenarios.push({ key: a.key, label: a.value, windows: a.windows });
+  }
   return {
     ok: true,
     windowsBefore: before.route.windows,
@@ -63,6 +80,8 @@ function previewImpact(baseline, events, candidate) {
     rejected: after.rejected.slice(before.rejected.length),
     newTasks: after.tasks.filter((t) => !beforeTasks.has(t.id)).map((t) => t.title).slice(0, 10),
     bizDate: { from: before.bizDate, to: after.bizDate },
+    alreadyConservative,
+    scenarios: scenarios.slice(0, 6),
   };
 }
 

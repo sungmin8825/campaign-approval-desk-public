@@ -79,6 +79,7 @@ function view(state, meta = {}) {
     terms: c.terms,
     proposed: c.proposed,
     notice: c.notice,
+    notices: c.notices || [],
     conditions: c.conditions,
     flags: c.flags,
     approvals: c.approvals || [],

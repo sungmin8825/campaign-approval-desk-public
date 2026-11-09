@@ -10,6 +10,9 @@ const { parseEventText } = require('../ai/parse');
 const { previewImpact } = require('../workflow/service');
 const { makeClaudeLLM, isConfigured, DEFAULT_MODEL } = require('../ai/claude');
 const { createLimiter } = require('../ai/limiter');
+const { limitedLLM } = require('../ai/budget');
+
+const INTERNAL_TYPES = new Set(['ai.memo', 'ai.parse']);
 
 const COOKIE = 'ws';
 const COOKIE_OPTS = 'Path=/; HttpOnly; SameSite=Lax; Max-Age=2592000';
@@ -31,7 +34,8 @@ function createApp({ store, baseline, ai = {} }) {
   // 상태 확인은 DB 와 무관하게 즉시 응답한다(AXHub 60초 기동 규칙).
   app.get('/healthz', (req, res) => res.type('text/plain').send('ok'));
   app.get('/readyz', (req, res) => {
-    res.json({ store: store.mode, ready: Boolean(store.ready), error: store.lastError || null });
+    // 내부 오류 원문(DB 주소·계정 등)은 공개 응답에 싣지 않는다 — 원문은 서버 로그에만.
+    res.json({ store: store.mode, ready: Boolean(store.ready), error: store.lastError ? '저장소 연결 실패' : null });
   });
 
   // AI: ANTHROPIC_API_KEY 가 있으면 Claude API, 없으면 템플릿(시연이 AI 장애로 멈추지 않게)
@@ -72,8 +76,10 @@ function createApp({ store, baseline, ai = {} }) {
     try {
       const ws = await workspace(req, res);
       const { type, actor, payload, requestKey, sourceKind } = req.body || {};
-      if (!requestKey) return res.status(422).json({ error: '요청키가 필요해요.' });
-      const kind = ['면접입력', '면접입력(AI 해석)', '모의회신'].includes(sourceKind) ? sourceKind : '면접입력';
+      if (typeof requestKey !== 'string' || !requestKey) return res.status(422).json({ error: '요청키가 필요해요.' });
+      // AI 기록·시스템 사건은 서버만 만든다. AI 해석 반영은 /api/parse/:seq/apply 로만(서버에 남은 해석 그대로).
+      if (actor === 'system' || INTERNAL_TYPES.has(type)) return res.status(403).json({ error: '내부 기록 사건은 직접 제출할 수 없어요.' });
+      const kind = ['면접입력', '모의회신'].includes(sourceKind) ? sourceKind : '면접입력';
       const r = await submitEvent({ store, ws, baseline, event: { type, actor, payload, requestKey, sourceKind: kind } });
       if (!r.ok) return res.status(r.code).json({ error: r.error, state: view(r.state, meta()) });
       return res.json({ ok: true, seq: r.seq, state: view(r.state, meta()) });
@@ -98,10 +104,8 @@ function createApp({ store, baseline, ai = {} }) {
       if ((req.body || {}).judgmentVersion !== state.judgments[id].version) {
         return res.status(409).json({ error: '판정이 바뀌었어요. 새 판정으로 다시 만들어 주세요.', state: view(state, meta()) });
       }
-      // 예산 보호: 하루 상한을 넘으면 AI 를 부르지 않고 템플릿으로 대체한다.
-      const allowed = llm ? limiter.take(ws) : false;
-      const memo = await generateMemo(state, id, { llm: allowed ? llm : null });
-      if (llm && !allowed) memo.aiError = 'daily_limit';
+      // 예산 보호: 실제 AI 호출(재시도 포함)마다 하루 상한을 차감 — 넘으면 템플릿으로 대체한다.
+      const memo = await generateMemo(state, id, { llm: llm ? limitedLLM(llm, limiter, ws) : null });
       const r = await submitEvent({ store, ws, baseline, event: { type: 'ai.memo', actor: 'system', sourceKind: 'AI', requestKey: req.body.requestKey || `memo:${id}:${Date.now()}`, payload: memo } });
       if (!r.ok) return res.status(r.code).json({ error: r.error, state: view(r.state, meta()) });
       return res.json({ ok: true, memo, state: view(r.state, meta()) });
@@ -117,12 +121,29 @@ function createApp({ store, baseline, ai = {} }) {
       if (text.length > 1000) return res.status(422).json({ error: '문장이 너무 길어요(1,000자 이내).' });
       const { events, state } = await loadState({ store, ws, baseline });
       if (!llm) return res.status(503).json({ error: 'AI 가 연결되지 않아 해석할 수 없어요. 아래 양식으로 직접 입력해 주세요.', state: view(state, meta()) });
-      if (!limiter.take(ws)) return res.status(429).json({ error: '오늘 AI 호출 한도를 다 썼어요. 아래 양식으로 직접 입력해 주세요.', state: view(state, meta()) });
-      const parsed = await parseEventText(text, state, { llm });
+      const parsed = await parseEventText(text, state, { llm: limitedLLM(llm, limiter, ws) });
+      if (!parsed.ok && parsed.error === 'daily_limit') return res.status(429).json({ error: '오늘 AI 호출 한도를 다 썼어요. 아래 양식으로 직접 입력해 주세요.', state: view(state, meta()) });
       const preview = parsed.ok && parsed.errors.length === 0 ? previewImpact(baseline, events, { ...parsed.event, requestKey: 'preview' }) : null;
       const record = { input: text, ok: parsed.ok, model: parsed.model || null, error: parsed.error || null, event: parsed.event || null, explanation: parsed.explanation || null, uncertain: parsed.uncertain || false, missing: parsed.missing || [], warnings: parsed.warnings || [], errors: parsed.errors || [] };
       const r = await submitEvent({ store, ws, baseline, event: { type: 'ai.parse', actor: 'system', sourceKind: 'AI', requestKey: (req.body || {}).requestKey || `parse:${Date.now()}`, payload: record } });
-      return res.json({ ok: parsed.ok, parse: parsed, preview, state: view(r.ok ? r.state : state, meta()) });
+      return res.json({ ok: parsed.ok, parse: parsed, parseSeq: r.ok ? r.seq : null, preview, state: view(r.ok ? r.state : state, meta()) });
+    } catch (err) { return next(err); }
+  });
+
+  // AI 해석 반영: 클라이언트가 보낸 내용이 아니라 서버에 기록된 해석(불확실 낮춤 포함)을 그대로 제출한다.
+  api.post('/parse/:seq/apply', async (req, res, next) => {
+    try {
+      const ws = await workspace(req, res);
+      const seq = Number(req.params.seq);
+      const { events, state } = await loadState({ store, ws, baseline });
+      const rec = events.find((e) => e.seq === seq && e.type === 'ai.parse');
+      if (!rec) return res.status(404).json({ error: '해석 기록을 찾지 못했어요.', state: view(state, meta()) });
+      const p = rec.payload;
+      if (!p.ok || !p.event || (p.errors || []).length) return res.status(422).json({ error: '반영할 수 없는 해석이에요.', state: view(state, meta()) });
+      if (events.length !== seq) return res.status(409).json({ error: '해석 뒤 다른 변경이 반영됐어요. 새 상태로 다시 해석해 주세요.', state: view(state, meta()) });
+      const r = await submitEvent({ store, ws, baseline, event: { type: p.event.type, actor: p.event.actor, payload: p.event.payload, requestKey: `parse-apply:${seq}`, sourceKind: '면접입력(AI 해석)' } });
+      if (!r.ok) return res.status(r.code).json({ error: r.error, state: view(r.state, meta()) });
+      return res.json({ ok: true, seq: r.seq, state: view(r.state, meta()) });
     } catch (err) { return next(err); }
   });
 

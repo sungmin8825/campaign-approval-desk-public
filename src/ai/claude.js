@@ -18,7 +18,7 @@ function errorCode(err) {
 
 // messages: [{role:'system', content}, {role:'user', content}] (memo.js 의 prompt 형식)
 function makeClaudeLLM({
-  client = new Anthropic({ timeout: 60000, maxRetries: 1 }),
+  client = new Anthropic({ timeout: 60000, maxRetries: 0 }),
   model = process.env.ANTHROPIC_MODEL || DEFAULT_MODEL,
   effort = 'medium',
 } = {}) {
