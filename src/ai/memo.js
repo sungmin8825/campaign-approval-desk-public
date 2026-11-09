@@ -7,6 +7,16 @@ const won = (n) => `${Math.round(n).toLocaleString('ko-KR')}원`;
 const pct = (x) => `${(x * 100).toFixed(1)}%`;
 const r2 = (x) => (x == null ? '—' : x.toFixed(2));
 const RECS = ['approve', 'reduce', 'conditional', 'hold', 'reject'];
+// 구조화 출력 스키마(Claude output_config.format)
+const MEMO_SCHEMA = {
+  type: 'object',
+  properties: {
+    recommendation: { type: 'string', enum: RECS },
+    memo: { type: 'string' },
+  },
+  required: ['recommendation', 'memo'],
+  additionalProperties: false,
+};
 const REC_LABEL = { approve: '승인', reduce: '감액 후 승인', conditional: '조건부(조건변경)', hold: '보류', reject: '부결(해지)' };
 
 function fact(key, label, value, display, source) {
@@ -179,7 +189,7 @@ async function generateMemo(state, itemId, { llm }) {
   if (llm) {
     let feedback = null;
     for (let attempt = 1; attempt <= 2; attempt += 1) {
-      const r = await llm(prompt(itemId, facts, feedback));
+      const r = await llm(prompt(itemId, facts, feedback), { schema: MEMO_SCHEMA });
       if (!r.ok) { aiError = r.error; break; }
       const parsed = parseLLM(r.text);
       if (!parsed) { aiError = 'parse_failed'; feedback = null; continue; }
@@ -195,4 +205,4 @@ async function generateMemo(state, itemId, { llm }) {
   return { ...base, mode: 'template', model: null, recommendation: t.rec, recommendationLabel: REC_LABEL[t.rec], text: t.text, valid: validateNumbers(t.text, facts).ok, aiRejected, aiError };
 }
 
-module.exports = { buildFacts, validateNumbers, generateMemo, templateMemo, REC_LABEL };
+module.exports = { buildFacts, validateNumbers, generateMemo, templateMemo, REC_LABEL, MEMO_SCHEMA };

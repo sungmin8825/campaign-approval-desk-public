@@ -102,3 +102,24 @@ test('AI 판단 메모 생성 → ai.memo 사건 기록, 현재 판정 버전에
     assert.equal(missing.r.status, 404);
   });
 });
+
+test('AI 호출 상한을 넘으면 템플릿으로 대체하고 사유(daily_limit)를 남김', async () => {
+  const { createLimiter } = require('../src/ai/limiter');
+  let calls = 0;
+  const llm = async () => { calls += 1; return { ok: true, model: 'fake-claude', text: '{"recommendation":"hold","memo":"요청액 18,962,703원 [amount]."}' }; };
+  const server = await start({ port: 0, store: createStore({}), ai: { llm, limiter: createLimiter({ perWorkspace: 1, globalDaily: 10 }) } });
+  const base = `http://127.0.0.1:${server.address().port}`;
+  try {
+    const a = await getState(base);
+    assert.equal(a.body.meta.aiMode, 'ai');
+    const v = a.body.plans.find((p) => p.id === 'PLAN-001').judgment.version;
+    const first = await post(base, a.cookie, '/api/items/PLAN-001/memo', { judgmentVersion: v, requestKey: 'lim-1' });
+    assert.equal(first.body.memo.mode, 'ai');
+    const second = await post(base, a.cookie, '/api/items/PLAN-001/memo', { judgmentVersion: v, requestKey: 'lim-2' });
+    assert.equal(second.body.memo.mode, 'template');
+    assert.equal(second.body.memo.aiError, 'daily_limit');
+    assert.equal(calls, 1);
+  } finally {
+    await new Promise((r) => server.close(r));
+  }
+});

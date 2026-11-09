@@ -6,7 +6,8 @@ const { buildBaseline } = require('../workflow/project');
 const { loadState, submitEvent } = require('../workflow/service');
 const { view } = require('./view');
 const { generateMemo } = require('../ai/memo');
-const { callLLM, isConfigured } = require('../ai/llm');
+const { makeClaudeLLM, isConfigured, DEFAULT_MODEL } = require('../ai/claude');
+const { createLimiter } = require('../ai/limiter');
 
 const COOKIE = 'ws';
 const COOKIE_OPTS = 'Path=/; HttpOnly; SameSite=Lax; Max-Age=2592000';
@@ -31,9 +32,15 @@ function createApp({ store, baseline, ai = {} }) {
     res.json({ store: store.mode, ready: Boolean(store.ready), error: store.lastError || null });
   });
 
-  // AI: 키가 있으면 OpenAI 호환 호출, 없으면 템플릿(시연이 AI 장애로 멈추지 않게)
-  const llm = ai.llm !== undefined ? ai.llm : (isConfigured() ? callLLM : null);
-  const meta = () => ({ storeMode: store.mode, aiMode: llm ? 'ai' : 'template', aiModel: llm ? (process.env.LLM_MODEL || 'custom') : null });
+  // AI: ANTHROPIC_API_KEY 가 있으면 Claude API, 없으면 템플릿(시연이 AI 장애로 멈추지 않게)
+  const llm = ai.llm !== undefined ? ai.llm : (isConfigured() ? makeClaudeLLM() : null);
+  const limiter = ai.limiter || createLimiter();
+  const meta = () => ({
+    storeMode: store.mode,
+    aiMode: llm ? 'ai' : 'template',
+    aiModel: llm ? (process.env.ANTHROPIC_MODEL || DEFAULT_MODEL) : null,
+    aiLimit: limiter.stats(),
+  });
 
   // 작업 공간: 브라우저(쿠키)마다 따로. 없거나 모르는 값이면 새로 만든다.
   async function workspace(req, res) {
@@ -88,7 +95,10 @@ function createApp({ store, baseline, ai = {} }) {
       if ((req.body || {}).judgmentVersion !== state.judgments[id].version) {
         return res.status(409).json({ error: '판정이 바뀌었어요. 새 판정으로 다시 만들어 주세요.', state: view(state, meta()) });
       }
-      const memo = await generateMemo(state, id, { llm });
+      // 예산 보호: 하루 상한을 넘으면 AI 를 부르지 않고 템플릿으로 대체한다.
+      const allowed = llm ? limiter.take(ws) : false;
+      const memo = await generateMemo(state, id, { llm: allowed ? llm : null });
+      if (llm && !allowed) memo.aiError = 'daily_limit';
       const r = await submitEvent({ store, ws, baseline, event: { type: 'ai.memo', actor: 'system', sourceKind: 'AI', requestKey: req.body.requestKey || `memo:${id}:${Date.now()}`, payload: memo } });
       if (!r.ok) return res.status(r.code).json({ error: r.error, state: view(r.state, meta()) });
       return res.json({ ok: true, memo, state: view(r.state, meta()) });
