@@ -121,3 +121,11 @@ test('R3-3 운영 확인: 다시 쓰게 할 때 쓸 수 있는 키 목록을 알
   assert.match(prompts[1], /\{\{inVindow\}\}/);
   assert.equal(m.aiRejected.history.length, 2);
 });
+
+test('R3-3 운영 확인: 이름 앞부분을 이미 쓴 자리는 나머지만 붙인다(이 캠페인 이 캠페인 반복 없음)', async () => {
+  const m = await generateMemo(run([]), 'PLAN-001', { llm: fake({ recommendation: 'reject', memo: '이 캠페인 {{campaignRoas}}, 실질 공헌이익 순위는 {{rankSpend}}.' }) });
+  assert.equal(m.mode, 'ai');
+  assert.match(m.text, /이 캠페인 실질 ROAS -0\.2/);
+  assert.doesNotMatch(m.text, /이 캠페인 이 캠페인/);
+  assert.match(m.text, /순위는 광고비 순위 1위/);
+});

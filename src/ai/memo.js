@@ -139,8 +139,17 @@ function renderAiMemo(text, facts) {
     const f = F.get(k);
     // 값만 끼우면 다른 지표 이름에 붙여 허위 주장을 만들 수 있다 → 서버가 '이름 값'으로 함께 쓴다.
     // 바로 앞에 같은 이름을 이미 썼으면(요청액 {{amount}}) 이름은 반복하지 않는다.
-    const before = text.slice(Math.max(0, offset - 16), offset);
-    return before.includes(f.label) ? f.display : `${f.label} ${f.display}`;
+    const before = text.slice(Math.max(0, offset - 24), offset);
+    if (before.includes(f.label)) return f.display;
+    // 이름 앞부분을 이미 썼으면(이 캠페인 {{campaignRoas}}) 이름의 나머지만 붙인다.
+    const tail = before.replace(/\s+$/, '');
+    for (let n = Math.min(f.label.length - 1, tail.length); n >= 2; n -= 1) {
+      if (tail.endsWith(f.label.slice(0, n))) {
+        const rest = f.label.slice(n).trim();
+        return rest ? `${rest} ${f.display}` : f.display;
+      }
+    }
+    return `${f.label} ${f.display}`;
   });
   // 치환 자리 뒤에 크기 단위를 덧붙이면(예: {{windowMin}}억원) 값이 달라 보인다 → 거부
   const unit = text.match(/\}\}\s*(억|만|천|조|%|퍼센트)/);
