@@ -32,3 +32,21 @@ function contractOutflows(contract, assumptions) {
 }
 
 module.exports = { CONTRACT_ID, CONTRACT_FACTS, isRenewed, contractOutflows };
+
+// ---- 상태 전이 (Task 8 에서 테스트와 함께 채운다) ----
+function applyDecision(state, entry, p) {
+  const c = state.contract;
+  c.log.push({ kind: 'decision', ...entry });
+  c.decision = p.decision;
+  c.approvals = [...(c.approvals || []), entry];
+}
+
+function applyReply(state, e) {
+  state.contract.log.push({ kind: 'reply', reply: e.payload.reply, at: state.bizDate, seq: e.seq });
+}
+
+function applyTaskUpdate() {}
+
+module.exports.applyDecision = applyDecision;
+module.exports.applyReply = applyReply;
+module.exports.applyTaskUpdate = applyTaskUpdate;
