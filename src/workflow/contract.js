@@ -31,22 +31,74 @@ function contractOutflows(contract, assumptions) {
   }
 }
 
-module.exports = { CONTRACT_ID, CONTRACT_FACTS, isRenewed, contractOutflows };
-
-// ---- 상태 전이 (Task 8 에서 테스트와 함께 채운다) ----
+// ---- 상태 전이 ----
+// 결정: renew(갱신 승인 = 체결) / change(조건변경 제안 → 통보) / terminate(해지 → 통보) / hold
 function applyDecision(state, entry, p) {
   const c = state.contract;
   c.log.push({ kind: 'decision', ...entry });
-  c.decision = p.decision;
   c.approvals = [...(c.approvals || []), entry];
+  c.decision = p.decision;
+  c.conditions = p.conditions || c.conditions;
+  c.flags.stale = false;
+  if (p.decision === 'renew') {
+    c.status = 'renewed';
+  } else if (p.decision === 'change') {
+    c.status = 'notice_pending';
+    c.proposed = { fixedFeeKrw: p.terms.fixedFeeKrw };
+    c.notice = { kind: 'change', sentAt: null, deliveredAt: null, evidence: null };
+  } else if (p.decision === 'terminate') {
+    c.status = 'notice_pending';
+    c.notice = { kind: 'terminate', sentAt: null, deliveredAt: null, evidence: null };
+  } else {
+    c.status = 'pending';
+    c.flags.hold = true;
+  }
+}
+
+// 통보서 작업: 발송·도달을 따로 기록한다. 도달이 통보 기한(7/17) 안이어야 효력이 있다.
+function applyTaskUpdate(state, p) {
+  const c = state.contract;
+  if (!p.taskId.startsWith('notice_') || !c.notice) return;
+  if (p.action === 'sent') c.notice.sentAt = state.bizDate;
+  if (p.action !== 'delivered') return;
+  c.notice.deliveredAt = state.bizDate;
+  c.notice.evidence = p.evidence;
+  const inTime = state.bizDate <= CONTRACT_FACTS.noticeDeadline;
+  if (!inTime) {
+    c.flags.lateNotice = true; // 기한 뒤 도달 — 효력은 계약 원문 확인 필요
+    return;
+  }
+  if (c.notice.kind === 'terminate') c.status = 'terminated';
+  if (c.notice.kind === 'change') c.status = 'negotiating';
 }
 
 function applyReply(state, e) {
-  state.contract.log.push({ kind: 'reply', reply: e.payload.reply, at: state.bizDate, seq: e.seq });
+  const c = state.contract;
+  const p = e.payload;
+  c.log.push({ kind: 'reply', reply: p.reply, terms: p.terms || null, at: state.bizDate, seq: e.seq });
+  if (p.reply === 'accept' && (c.status === 'negotiating' || (c.status === 'notice_pending' && c.notice && c.notice.kind === 'change'))) {
+    c.status = 'changed_agreed';
+    c.terms = { ...c.proposed };
+  } else if (p.reply === 'reject' || p.reply === 'counter') {
+    if (c.status === 'negotiating' || c.status === 'notice_pending') {
+      c.status = 'effect_unknown'; // 결렬 — 계약 원문이 없어 효력 미확인, CEO 재상신
+      c.counter = p.reply === 'counter' ? p.terms : null;
+    }
+  }
 }
 
-function applyTaskUpdate() {}
+// 업무일이 하루 지날 때 계약 기한 규칙
+function onDay(state, day) {
+  const c = state.contract;
+  if (day > CONTRACT_FACTS.noticeDeadline && ['received', 'pending', 'notice_pending'].includes(c.status)) {
+    c.status = 'auto_renewed'; // 미통보 자동 갱신 = 체결(권한 미경유)
+    c.flags.unauthorized = true;
+    c.log.push({ kind: 'auto_renewed', at: day });
+  }
+  if (day > CONTRACT_FACTS.expiry && c.status === 'negotiating') {
+    c.status = 'effect_unknown';
+    c.log.push({ kind: 'expired_in_negotiation', at: day });
+  }
+}
 
-module.exports.applyDecision = applyDecision;
-module.exports.applyReply = applyReply;
-module.exports.applyTaskUpdate = applyTaskUpdate;
+module.exports = { CONTRACT_ID, CONTRACT_FACTS, isRenewed, contractOutflows, applyDecision, applyTaskUpdate, applyReply, onDay };
