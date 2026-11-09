@@ -1,8 +1,24 @@
 const path = require('node:path');
 const express = require('express');
 const { createStore } = require('../store');
+const { loadRaw } = require('../data/load');
+const { buildBaseline } = require('../workflow/project');
+const { loadState, submitEvent } = require('../workflow/service');
+const { view } = require('./view');
 
-function createApp({ store }) {
+const COOKIE = 'ws';
+const COOKIE_OPTS = 'Path=/; HttpOnly; SameSite=Lax; Max-Age=2592000';
+
+function readCookie(req) {
+  const raw = req.headers.cookie || '';
+  for (const part of raw.split(';')) {
+    const [k, ...v] = part.trim().split('=');
+    if (k === COOKIE) return decodeURIComponent(v.join('='));
+  }
+  return null;
+}
+
+function createApp({ store, baseline, ai = {} }) {
   const app = express();
   app.disable('x-powered-by');
   app.use(express.json({ limit: '256kb' }));
@@ -13,12 +29,73 @@ function createApp({ store }) {
     res.json({ store: store.mode, ready: Boolean(store.ready), error: store.lastError || null });
   });
 
+  const meta = () => ({ storeMode: store.mode, aiMode: ai.mode ? ai.mode() : 'template' });
+
+  // 작업 공간: 브라우저(쿠키)마다 따로. 없거나 모르는 값이면 새로 만든다.
+  async function workspace(req, res) {
+    let ws = readCookie(req);
+    if (!ws || !(await store.hasWorkspace(ws))) {
+      ws = await store.createWorkspace();
+      res.setHeader('Set-Cookie', `${COOKIE}=${encodeURIComponent(ws)}; ${COOKIE_OPTS}`);
+    }
+    return ws;
+  }
+
+  const api = express.Router();
+  api.use((req, res, next) => {
+    if (!store.ready) return res.status(503).json({ error: '저장소를 준비하는 중이에요. 잠시 뒤 다시 시도해 주세요.' });
+    return next();
+  });
+
+  api.get('/state', async (req, res, next) => {
+    try {
+      const ws = await workspace(req, res);
+      const { state } = await loadState({ store, ws, baseline });
+      res.json(view(state, meta()));
+    } catch (err) { next(err); }
+  });
+
+  api.post('/events', async (req, res, next) => {
+    try {
+      const ws = await workspace(req, res);
+      const { type, actor, payload, requestKey } = req.body || {};
+      if (!requestKey) return res.status(422).json({ error: '요청키가 필요해요.' });
+      const r = await submitEvent({ store, ws, baseline, event: { type, actor, payload, requestKey } });
+      if (!r.ok) return res.status(r.code).json({ error: r.error, state: view(r.state, meta()) });
+      return res.json({ ok: true, seq: r.seq, state: view(r.state, meta()) });
+    } catch (err) { return next(err); }
+  });
+
+  api.post('/workspace/reset', async (req, res, next) => {
+    try {
+      const ws = await store.createWorkspace();
+      res.setHeader('Set-Cookie', `${COOKIE}=${encodeURIComponent(ws)}; ${COOKIE_OPTS}`);
+      const { state } = await loadState({ store, ws, baseline });
+      res.json(view(state, meta()));
+    } catch (err) { next(err); }
+  });
+
+  if (ai.routes) ai.routes(api, { store, baseline, workspace, meta });
+
+  app.use('/api', api);
   app.use(express.static(path.join(__dirname, '..', '..', 'public')));
+  // eslint-disable-next-line no-unused-vars
+  app.use((err, req, res, next) => {
+    console.error(err);
+    res.status(500).json({ error: '서버 오류가 났어요. 잠시 뒤 다시 시도해 주세요.' });
+  });
   return app;
 }
 
-function start({ port = Number(process.env.PORT) || 3000, store = createStore({ databaseUrl: process.env.DATABASE_URL }) } = {}) {
-  const app = createApp({ store });
+let cachedBaseline = null;
+function getBaseline() {
+  if (!cachedBaseline) cachedBaseline = buildBaseline(loadRaw());
+  return cachedBaseline;
+}
+
+function start({ port = Number(process.env.PORT) || 3000, store = createStore({ databaseUrl: process.env.DATABASE_URL }), ai } = {}) {
+  const baseline = getBaseline(); // 원본 읽기·기준 성과 계산은 시작 시 1회
+  const app = createApp({ store, baseline, ai });
   return new Promise((resolve) => {
     const server = app.listen(port, '0.0.0.0', () => {
       console.log(`listening on ${server.address().port} (store: ${store.mode})`);

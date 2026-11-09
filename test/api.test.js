@@ -1,0 +1,87 @@
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const { start } = require('../src/web/app');
+const { createStore } = require('../src/store');
+
+async function withServer(fn) {
+  const server = await start({ port: 0, store: createStore({}) });
+  const base = `http://127.0.0.1:${server.address().port}`;
+  try {
+    await fn(base);
+  } finally {
+    await new Promise((r) => server.close(r));
+  }
+}
+
+const cookieOf = (res) => (res.headers.get('set-cookie') || '').split(';')[0];
+
+async function getState(base, cookie) {
+  const r = await fetch(`${base}/api/state`, { headers: cookie ? { cookie } : {} });
+  return { r, body: await r.json(), cookie: cookieOf(r) || cookie };
+}
+
+async function post(base, cookie, path, body) {
+  const r = await fetch(`${base}${path}`, { method: 'POST', headers: { 'content-type': 'application/json', cookie }, body: JSON.stringify(body) });
+  return { r, body: await r.json() };
+}
+
+test('쿠키 없이 첫 방문 → 새 작업 공간, 기안 25건 결재대기', async () => {
+  await withServer(async (base) => {
+    const { r, body, cookie } = await getState(base);
+    assert.equal(r.status, 200);
+    assert.match(cookie, /^ws=/);
+    assert.equal(body.plans.length, 25);
+    assert.ok(body.plans.every((p) => p.status === 'pending'));
+    assert.equal(body.meta.bizDate, '2026-07-01');
+    assert.equal(body.cash.windows[0].start, '2026-07-21');
+  });
+});
+
+test('결정 제출 → 상태 반영, 다른 작업 공간은 그대로', async () => {
+  await withServer(async (base) => {
+    const a = await getState(base);
+    const plan = a.body.plans.find((p) => p.id === 'PLAN-001');
+    const res = await post(base, a.cookie, '/api/events', {
+      type: 'decision.made', actor: 'group_ceo', requestKey: 'api-1',
+      payload: { itemId: 'PLAN-001', decision: 'approve', judgmentVersion: plan.judgment.version, reason: '실질 성과 확인' },
+    });
+    assert.equal(res.r.status, 200);
+    assert.equal(res.body.state.plans.find((p) => p.id === 'PLAN-001').status, 'approved');
+    const b = await getState(base);
+    assert.notEqual(b.cookie, a.cookie);
+    assert.equal(b.body.plans.find((p) => p.id === 'PLAN-001').status, 'pending');
+  });
+});
+
+test('잘못된 사건은 422 와 이유, 기록 안 됨', async () => {
+  await withServer(async (base) => {
+    const a = await getState(base);
+    const res = await post(base, a.cookie, '/api/events', { type: 'clock.advanced', actor: 'finance', requestKey: 'api-2', payload: { to: '2026-06-01' } });
+    assert.equal(res.r.status, 422);
+    assert.match(res.body.error, /앞으로만/);
+    assert.equal((await getState(base, a.cookie)).body.meta.seq, 0);
+  });
+});
+
+test('초기화 → 새 작업 공간, 처음 상태', async () => {
+  await withServer(async (base) => {
+    const a = await getState(base);
+    await post(base, a.cookie, '/api/events', { type: 'clock.advanced', actor: 'finance', requestKey: 'api-3', payload: { to: '2026-07-18' } });
+    const r = await fetch(`${base}/api/workspace/reset`, { method: 'POST', headers: { cookie: a.cookie } });
+    const cookie = cookieOf(r);
+    assert.notEqual(cookie, a.cookie);
+    const after = await getState(base, cookie);
+    assert.equal(after.body.meta.bizDate, '2026-07-01');
+  });
+});
+
+test('상태 요약: 권한별 결재 대기·가정 의존·정보 공백 수', async () => {
+  await withServer(async (base) => {
+    const { body } = await getState(base);
+    assert.equal(body.counts.pendingByLevel[2], 15); // 기안 14 + 전속계약 1
+    assert.equal(body.counts.pendingByLevel[1], 11);
+    assert.equal(body.counts.dependent, 2);
+    assert.equal(body.counts.openGaps, 9);
+    assert.ok(body.perf.find((x) => x.id === 'INF-001').rankProfit === 10);
+  });
+});
