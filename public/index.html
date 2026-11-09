@@ -4,9 +4,44 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>캠페인 승인 데스크</title>
+<link rel="stylesheet" href="/style.css">
 </head>
 <body>
-<h1>AX 인재전쟁 배포 테스트</h1>
-<p>캠페인 승인 데스크 — 준비 중</p>
+<header class="top">
+  <div class="brand">
+    <strong>캠페인 승인 데스크</strong>
+    <span class="sub">Masil 인플루언서 전속계약·캠페인 확대 기안 · AX 인재전쟁 W02</span>
+  </div>
+  <div class="controls">
+    <label class="ctl">업무일 <b id="bizDate">—</b></label>
+    <form id="clockForm" class="ctl">
+      <input type="date" id="clockTo" min="2026-07-02" max="2026-09-30" aria-label="진행할 날짜">
+      <button type="submit">날짜 진행</button>
+    </form>
+    <label class="ctl">역할
+      <select id="role">
+        <option value="marketing">마케팅팀</option>
+        <option value="masil_ceo">Masil 대표</option>
+        <option value="group_ceo">그룹 CEO/이사회</option>
+        <option value="finance">재무팀</option>
+        <option value="contract_mgr">계약 담당</option>
+      </select>
+    </label>
+    <span id="modeBadges" class="ctl"></span>
+    <button id="resetBtn" class="ghost" title="이 브라우저의 작업 공간을 처음 상태로">초기화</button>
+  </div>
+</header>
+<nav class="tabs">
+  <a href="#/dashboard" data-tab="dashboard">상황판</a>
+  <a href="#/inbox" data-tab="inbox">결재함 <span id="inboxCount" class="pill"></span></a>
+  <a href="#/board" data-tab="board">기안·계약</a>
+  <a href="#/tasks" data-tab="tasks">작업함 <span id="taskCount" class="pill"></span></a>
+  <a href="#/events" data-tab="events">사건 입력</a>
+  <a href="#/evidence" data-tab="evidence">근거·가정</a>
+</nav>
+<div id="toast" role="status" aria-live="polite"></div>
+<main id="view"><p class="muted">불러오는 중…</p></main>
+<footer class="foot">원본: Aurora 데이터룸(가상). 마케팅 거래는 대표 표본이라 비중·순위로만 비교합니다. 배지 — <span class="b src">원본</span> <span class="b asm">[가정]</span> <span class="b mock">[모의]</span> <span class="b ai">AI</span> <span class="b calc">계산</span></footer>
+<script src="/app.js"></script>
 </body>
 </html>

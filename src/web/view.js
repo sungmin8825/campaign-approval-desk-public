@@ -117,7 +117,7 @@ function view(state, meta = {}) {
     assumptions: Object.keys(ALTERNATIVES).map((k) => ({
       key: k, value: state.assumptions[k], status: state.assumptionStatus[k] || 'assumed', info: ASSUMPTION_INFO[k], options: ALTERNATIVES[k],
     })),
-    policy: { current: state.policy, defaults: DEFAULT_POLICY },
+    policy: { current: state.policy, defaults: DEFAULT_POLICY, scenario: state.policyScenario },
     perf: Object.entries(state.perf.byInfluencer).map(([id, p]) => perfRow(id, p)).sort((a, b) => a.rankSpend - b.rankSpend),
     perfAdjustments: state.perfAdjustments,
     inversion: state.perf.inversion,
