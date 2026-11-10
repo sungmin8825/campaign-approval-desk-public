@@ -3,13 +3,16 @@ const { compareOfficial } = require('../engine/forecastCompare');
 const { ASSUMPTION_INFO, ALTERNATIVES, AUTH_LABEL, ROLE_LABEL, DEFAULT_POLICY } = require('../engine/policy');
 const { CONTRACT_ID, CONTRACT_FACTS } = require('../workflow/contract');
 const { BUNDLE_ID } = require('../workflow/project');
+// 메모 근거 해시(memoFactsHash)는 모듈 객체에서 그때그때 찾는다 — 없으면 낡음 판정 안 함
+const memoMod = require('../ai/memo');
 
 const OPEN = new Set(['pending', 'hold']);
 const CONTRACT_OPEN = new Set(['received', 'pending', 'effect_unknown']);
 
 // 지금 결재(결정)할 수 있는 건인가 — 메모 생성·결정 양식·대기 수가 같은 기준을 쓴다.
 function decidable(state, id) {
-  if (id === CONTRACT_ID) return CONTRACT_OPEN.has(state.contract.status);
+  // 체결 뒤 권한상향(elevate) 계약은 상위 권한의 추인(renew)을 받을 수 있다
+  if (id === CONTRACT_ID) return CONTRACT_OPEN.has(state.contract.status) || Boolean(state.contract.flags && state.contract.flags.elevate);
   const p = state.plans[id];
   if (!p) return false;
   // 확정 건을 상위자가 보류해 동결했으면(heldFrozen) 권한이 내려와도 그 상위자의 승인으로만 풀 수 있다(validate 와 같은 기준).
@@ -41,7 +44,16 @@ function view(state, meta = {}) {
   const raw = state.raw;
   const campaigns = Object.fromEntries(raw.campaigns.map((c) => [c.campaign_id, c]));
   const infName = Object.fromEntries(raw.influencers.map((i) => [i.influencer_id, i.influencer_name]));
-  const memoFor = (id, v) => (state.aiMemos[id] || {})[v] || null;
+  // 메모가 인용한 사실이 지금과 다르면 stale(옛 메모는 해시가 없어 false). 사본이라 상태 원본은 그대로.
+  const memoFor = (id, v) => {
+    const m = (state.aiMemos[id] || {})[v] || null;
+    if (!m) return null;
+    let stale = false;
+    if (m.factsHash && typeof memoMod.memoFactsHash === 'function') {
+      try { stale = memoMod.memoFactsHash(state, id) !== m.factsHash; } catch (e) { stale = false; }
+    }
+    return { ...m, stale };
+  };
   // 판정이 바뀌기 전 버전의 가장 최근 메모(화면에 '이전 판정(vN) 메모'로)
   const previousMemoFor = (id, v) => {
     const olds = Object.values(state.aiMemos[id] || {}).filter((m) => m.judgmentVersion < v);
@@ -78,7 +90,8 @@ function view(state, meta = {}) {
       decidable: decidable(state, id),
       approvals: p.approvals,
       conditions: p.conditions,
-      agreement: p.agreement,
+      // 합의가 그 뒤 바뀐 조건(termsRev)의 것이 아니면 무효(이전 조건 합의). 조건 판이 없는 옛 기록은 현재로 본다.
+      agreement: p.agreement ? { ...p.agreement, stale: p.agreement.termsRev != null && p.agreement.termsRev !== (p.termsRev || 0) } : null,
       judgment: judgmentView(j),
       perf: perfRow(c.influencer_id, perf),
       campaignPerf: { spend: camp.spend, profitAfterSpend: camp.profitAfterSpend, realRoas: camp.realRoas, stackedShare: camp.stackedShare, returnRate: camp.returnRate },

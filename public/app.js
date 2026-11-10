@@ -145,13 +145,25 @@
     if (f.violation) out.push('<span class="b bad">통제위반</span>');
     if (f.unauthorized && !f.violation) out.push('<span class="b warn">권한 미경유</span>');
     if (f.autoOriginal) out.push('<span class="b warn">원안 자동확정</span>');
+    if (agreementStale(p)) out.push('<span class="b warn">이전 조건 합의(무효)</span>');
     if (p.corrected) out.push('<span class="b mock">정정됨</span>');
     return out.join('');
   }
 
   function contractBadges(c) {
     const f = c.flags || {};
-    return (c.lateNotice || f.lateNotice) ? '<span class="b warn">기한 뒤 통보 도달</span>' : '';
+    const out = [];
+    if (f.elevate) out.push('<span class="b bad">권한상향(체결 뒤)</span>');
+    if (c.lateNotice || f.lateNotice) out.push('<span class="b warn">기한 뒤 통보 도달</span>');
+    return out.join('');
+  }
+
+  // 상대 합의가 그 뒤 바뀐 조건의 것인가(서버 값이 없으면 조건 판으로 계산, 판이 없으면 현재로 봄)
+  function agreementStale(p) {
+    const a = p.agreement;
+    if (!a) return false;
+    if (typeof a.stale === 'boolean') return a.stale;
+    return a.termsRev != null && p.termsRev != null && a.termsRev !== p.termsRev;
   }
 
   // 에이전시 역제안: 서버가 contract.counter 를 주면 그것을, 없으면 마지막 결정 뒤 회신 기록에서
@@ -168,7 +180,7 @@
   function statusText(p) { return STATUS[p.status] || p.status; }
 
   function isOpen(p) { return ['pending', 'hold'].includes(p.status) || Boolean(p.flags && (p.flags.elevate || p.flags.amended)); }
-  function contractOpen(c) { return ['received', 'pending', 'effect_unknown'].includes(c.status); }
+  function contractOpen(c) { return ['received', 'pending', 'effect_unknown'].includes(c.status) || Boolean(c.flags && c.flags.elevate); }
   // 서버가 결정 가능 여부(decidable)를 주면 그것을, 없으면 지금 규칙으로
   const planDecidable = (p) => (typeof p.decidable === 'boolean' ? p.decidable : isOpen(p));
   const contractDecidable = (c) => (typeof c.decidable === 'boolean' ? c.decidable : contractOpen(c));
@@ -325,7 +337,7 @@
         ${kpi(c.openGaps, '미확인 정보 공백', c.openGaps ? 'warn' : '', 'tasks')}
       </div>
       <h2>지금 확인할 것</h2>
-      ${data.warnings.length ? `<ul class="warnlist">${data.warnings.map((w) => `<li class="${['violation', 'unauthorized', 'blocked', 'elevate', 'amended', 'r6_deadline'].includes(w.kind) ? 'bad' : ''}" data-item="${esc(w.itemId)}">${esc(w.text)}</li>`).join('')}</ul>` : '<p class="muted">경고 없음</p>'}
+      ${data.warnings.length ? `<ul class="warnlist">${data.warnings.map((w) => `<li class="${['violation', 'unauthorized', 'blocked', 'elevate', 'amended', 'r6_deadline', 'contract_elevate'].includes(w.kind) ? 'bad' : ''}" data-item="${esc(w.itemId)}">${esc(w.text)}</li>`).join('')}</ul>` : '<p class="muted">경고 없음</p>'}
       <h2>Masil 현금 전망 (7/1~9/30, 영업일 기준 covenant)</h2>
       <div class="card">${cashChart()}
         <p class="muted">기초 ${won(data.cash.opening)}(${data.cash.openingDate} 자금일보 종가) <span class="b src">원본</span> · 매출채권·매입채무(po_id=NONE)·발주 지급 스케줄 합산 <span class="b calc">계산</span>${data.cash.overlays.length ? ` · 재전망 입력 ${data.cash.overlays.length}건 <span class="b mock">[모의]</span>` : ''}</p>
@@ -366,9 +378,11 @@
     const m = item.memo;
     const pm = !m && item.previousMemo ? item.previousMemo : null;
     let body = m ? memoBody(m) : '<p class="muted">이 판정 버전의 메모가 아직 없어요.</p>';
+    // 메모가 인용한 사실(금액·총액 등)이 그 뒤 바뀌었으면 다시 만들게 안내
+    if (m && m.stale) body = `<p><span class="b warn">근거가 바뀐 메모 — 다시 만들기</span> <span class="muted">메모를 만든 뒤 인용한 사실이 바뀌었어요.</span></p>${body}`;
     if (pm) body += `<details><summary>이전 판정(v${esc(pm.judgmentVersion)}) 메모</summary>${memoBody(pm)}</details>`;
     const btn = canMake
-      ? `<div class="actions"><button class="ghost" data-act="memo" data-id="${esc(item.id)}">${m ? '다시 생성' : 'AI 판단 메모 만들기'}</button></div>`
+      ? `<div class="actions"><button class="ghost" data-act="memo" data-id="${esc(item.id)}">${m ? (m.stale ? '다시 만들기' : '다시 생성') : 'AI 판단 메모 만들기'}</button></div>`
       : '<p class="muted">결정이 끝난 건이라 새 메모를 만들지 않아요.</p>';
     return `<h3>AI 판단 메모 <span class="b ai">AI</span></h3>${body}${btn}<p class="muted">AI 는 설명·권고만 합니다. 승인권자와 숫자는 규칙 엔진이 정하고, 결재는 사람이 합니다.</p>`;
   }
@@ -381,12 +395,15 @@
     const bundleText = b
       ? `${esc(p.bundleId)} · 상신 ${won(b.submittedTotal)} · 현재 요청 ${won(b.currentTotal)} · 통제 총액 ${won(b.controlTotal)}${b.root && b.root !== b.id ? ` <span class="muted">(원안 ${esc(b.root)} 계보)</span>` : ''}`
       : esc(p.bundleId);
+    const ag = p.agreement;
+    const agreementRow = ag ? factRow('상대 합의', `${ag.accepted ? '수락' : '거절'} (${md(ag.at)})${agreementStale(p) ? ' <span class="b warn">이전 조건 합의(무효)</span> <span class="muted">그 뒤 조건이 바뀌어 다시 합의가 필요해요</span>' : ''}`, '<span class="b mock">[모의]</span>') : '';
     const facts = [
       factRow('캠페인', `${esc(p.campaignId)} ${esc(p.campaignName)} · ${esc(p.country)} · ${esc(p.salesChannel)}`, '<span class="b src">원본</span>'),
       factRow('요청액', won(p.amount), `<span class="b src">원본</span>${p.corrected && p.original.requested_budget_krw !== p.amount ? ` <span class="b mock">정정 전 ${won(p.original.requested_budget_krw)}</span>` : ''}`),
       factRow('예상 GMV(기안 제시)', `${won(p.expectedGmv)} <span class="muted">— 승인 근거 아님(R9)</span>`, '<span class="b src">원본</span>'),
       factRow('집행일(현금 유출) / 확정기한', `${p.settlementDate} / ${p.deadline}`, `<span class="b src">원본</span>${p.corrected && p.original.settlement_date !== p.settlementDate ? ` <span class="b mock">정정 전 ${p.original.settlement_date}</span>` : ''}`),
       p.committed ? factRow('확정 원안', `${won(p.committed.requested_budget_krw)} · 집행일 ${esc(p.committed.settlement_date)}`, '<span class="b warn">철회 불가</span>') : '',
+      agreementRow,
       factRow('운영 기한', `${p.operatingDeadline}${p.settlementDate < p.deadline ? ' <span class="b warn">집행일이 확정기한보다 빠름</span>' : ''}`, '<span class="b calc">계산</span>'),
       factRow('기안 묶음', bundleText, '<span class="b calc">R15</span>'),
       factRow(`인플루언서 ${p.influencerName}`, `광고비 비중 ${pct(pf.spendShare)}(${pf.rankSpend}위) · 실질 공헌이익 ${pf.rankProfit}위 · 실질 ROAS ${num(pf.realRoas)}(${pf.rankRoas}위) · 쿠폰 중복 ${pct(pf.stackedShare)}${p.inversion ? ' <span class="b bad">배분 역전</span>' : ''}`, '<span class="b calc">표본·비중</span> <span class="b asm">[가정] 비용</span>'),
@@ -395,7 +412,10 @@
     const decidable = planDecidable(p);
     const canDecide = AUTH[role] != null && AUTH[role] >= j.effective.level && decidable;
     const termsTag = (a) => (a.termsRev != null && p.termsRev != null ? ` · ${a.termsRev === p.termsRev ? '현재 조건' : '이전 조건'}` : '');
-    const approvals = p.approvals.length ? `<ul class="reasons">${p.approvals.map((a) => `<li>${md(a.at)} ${esc(ROLE_LABEL[a.role])} — ${esc(STATUS[a.decision === 'approve' ? 'approved' : a.decision === 'conditional' ? 'conditional' : a.decision === 'reject' ? 'rejected' : 'hold'])} (v${a.version}${termsTag(a)}) ${esc(a.reason)}${a.conditions ? ` · 조건: ${esc(a.conditions)}` : ''}</li>`).join('')}</ul>` : '';
+    // 확정기한 경과 기록도 결재 이력에(변경안을 재승인하지 않은 채 자동확정된 건은 따로 표시)
+    const deadlineLogs = (p.log || []).filter((l) => l.kind === 'deadline').map((l) => `<li>${md(l.at)} 확정기한 경과 — ${l.amendedUnapproved ? '<span class="b bad">변경안 미승인 자동확정</span> 권한 미경유' : esc(STATUS[l.result] || l.result)}</li>`).join('');
+    const approvalRows = p.approvals.map((a) => `<li>${md(a.at)} ${esc(ROLE_LABEL[a.role])} — ${esc(STATUS[a.decision === 'approve' ? 'approved' : a.decision === 'conditional' ? 'conditional' : a.decision === 'reject' ? 'rejected' : 'hold'])} (v${a.version}${termsTag(a)}) ${esc(a.reason)}${a.conditions ? ` · 조건: ${esc(a.conditions)}` : ''}</li>`).join('');
+    const approvals = approvalRows || deadlineLogs ? `<ul class="reasons">${approvalRows}${deadlineLogs}</ul>` : '';
     return `
       <div class="card">
         <h3>${esc(p.id)} · <span class="st">${statusText(p)}</span> ${flagBadges(p)}</h3>
@@ -458,16 +478,20 @@
     // 이미 확정된 건의 상위 추가 결재는 철회 불가 — 서버가 허용하는 결정(추가 승인·동결 유지)만 보여 준다.
     const locked = plan && ['confirmed', 'auto_confirmed'].includes(plan.status);
     const amended = plan && plan.flags && plan.flags.amended;
-    const btn = isContract
+    // 체결 뒤 권한상향 계약: 체결 조건 그대로 상위 권한이 추인(renew)만 한다
+    const ratify = isContract && Boolean(data.contract.flags && data.contract.flags.elevate);
+    const btn = ratify
+      ? '<button class="ok" data-dec="renew">추인(체결 조건 그대로 상위 결재)</button><span class="muted">체결 뒤 사실이 바뀌어 필요한 승인권자가 높아졌어요. 고정 피 지급 전 추인하고 그룹에 보고해요.</span>'
+      : isContract
       ? '<button class="ok" data-dec="renew">갱신 승인</button><button class="warn" data-dec="change">조건변경 제안</button><button class="danger" data-dec="terminate">해지 결정</button><button class="ghost" data-dec="hold">보류</button>'
       : locked
         ? `<button class="ok" data-dec="approve">${amended ? '변경안 재승인(동결 해제)' : '상위 추가 승인(동결 해제)'}</button><button class="ghost" data-dec="hold">보류(집행 동결 유지)</button><span class="muted">확정된 건이라 거절·조건부로 철회할 수 없어요.</span>`
         : '<button class="ok" data-dec="approve">승인</button><button class="warn" data-dec="conditional">조건부 승인</button><button class="danger" data-dec="reject">거절</button><button class="ghost" data-dec="hold">보류(정보 요청)</button>';
     // 에이전시 역제안이 있으면 갱신 승인 때 합의한 고정 피로 체결할 수 있게(기본값 = 역제안 금액)
-    const counter = isContract && counterOf(data.contract) && counterOf(data.contract).fixedFeeKrw;
+    const counter = isContract && !ratify && counterOf(data.contract) && counterOf(data.contract).fixedFeeKrw;
     return `<div data-form="decision"><h3>결정 (${esc(ROLE_LABEL[role])})</h3>
       <div class="formrow"><textarea id="decReason" required maxlength="1000" placeholder="결정 사유(필수)"></textarea></div>
-      <div class="formrow"><input id="decCond" maxlength="500" placeholder="${isContract ? '승인 조건(성과 피 미확인이면 필수)' : '조건(조건부 승인 시)'}" style="flex:1">${isContract ? `<input id="decFee" type="number" min="1" max="${MAX_KRW}" step="1" placeholder="제안 고정 피(원, 조건변경 시)">` : ''}</div>
+      <div class="formrow"><input id="decCond" maxlength="500" placeholder="${isContract ? '승인 조건(성과 피 미확인이면 필수)' : '조건(조건부 승인 시)'}" style="flex:1">${isContract && !ratify ? `<input id="decFee" type="number" min="1" max="${MAX_KRW}" step="1" placeholder="제안 고정 피(원, 조건변경 시)">` : ''}</div>
       ${counter ? `<div class="formrow"><label for="decAgreed">합의 고정 피(원) — 갱신 승인 시 이 조건으로 체결</label><input id="decAgreed" type="number" min="1" max="${MAX_KRW}" step="1" value="${esc(counter)}"><span class="muted">에이전시 역제안 ${won(counter)}</span></div>` : ''}
       <div class="actions" data-decide="${esc(id)}">${btn}</div></div>`;
   }
@@ -926,7 +950,8 @@
       const payload = { changes: [change] };
       const res = await post('/api/preview', { type: 'finance.reforecast', actor: role, payload }, form);
       if (!res) return;
-      if (!res.ok && res.status !== 404) { toast(res.body.error || '미리보기를 만들지 못했어요.', true); return; }
+      // 실패(409 등)면 받아 온 새 상태로 다시 그리되 입력값은 남긴다(send 경로와 같게)
+      if (!res.ok && res.status !== 404) { toast(res.body.error || '미리보기를 만들지 못했어요.', true); render({ keep: true }); return; }
       const pv = res.ok ? res.body.preview : null; // 서버에 미리보기가 없으면(404) 확인 단계만
       if (pv && pv.ok === false) { toast(pv.error || '미리보기를 만들지 못했어요.', true); return; }
       const gone = Boolean(pv && pv.windowsBefore.length > 0 && pv.windowsAfter.length === 0);

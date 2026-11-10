@@ -102,5 +102,6 @@ details summary { cursor: pointer; color: var(--muted); }
   main { padding: 12px; }
   .tablewrap > table.wide { min-width: 720px; }
   .tablewrap td b, .tablewrap td.num, .tablewrap .b { white-space: nowrap; }
+  .tablewrap > table.wide th, .tablewrap > table.wide td { white-space: nowrap; } /* 넓은 표는 날짜·상태가 꺾이지 않게(가로 밀어 보기) */
   .chartwrap .chart { min-width: 640px; }
 }

@@ -24,6 +24,7 @@ const COOKIE_OPTS = 'Path=/; HttpOnly; SameSite=Lax; Max-Age=2592000';
 const CSP = "default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; frame-ancestors 'none'; base-uri 'self'; form-action 'self'";
 const NO_WS = '작업 공간이 없어요. 화면을 새로고침해 주세요.';
 const WS_CHANGED = '다른 탭에서 작업 공간을 초기화했어요. 새 상태를 불러왔어요 — 다시 확인해 주세요.';
+const WS_MISSING = '화면이 오래됐어요. 새 상태를 불러왔어요 — 다시 확인해 주세요.';
 const DUPLICATE = '이미 처리된 요청이에요.';
 
 // 화면에 주는 작업 공간 세대 토큰(작업 공간 id 를 그대로 내보내지 않음)
@@ -49,20 +50,37 @@ function cookieFor(req, ws) {
   return `${COOKIE}=${encodeURIComponent(ws)}; ${COOKIE_OPTS}${req.secure || proto === 'https' ? '; Secure' : ''}`;
 }
 
-const normHost = (h) => String(h || '').trim().toLowerCase().replace(/:(80|443)$/, '');
+// 출처(스킴+호스트+포트) 정규화: 기본 포트(http 80·https 443)는 뺀다. 못 읽으면 null.
+function normOrigin(v) {
+  try {
+    const u = new URL(String(v).trim());
+    if (!['http:', 'https:'].includes(u.protocol) || !u.host) return null;
+    return `${u.protocol}//${u.host}`.toLowerCase();
+  } catch (e) { return null; }
+}
+const firstOf = (h) => String(h || '').split(',')[0].trim();
 
-// 교차 사이트 변경 요청 차단: 브라우저가 밝힌 출처(Sec-Fetch-Site)를 먼저 보고, 없으면 Origin 을 Host·X-Forwarded-Host 와 비교.
+// 허용 출처: (a) 전달 스킴(X-Forwarded-Proto 첫 값, 없으면 http·https) + X-Forwarded-Host 첫 값,
+// (b) 같은 스킴 + Host, (c) PUBLIC_ORIGIN(쉼표 목록). 전달 호스트 목록 전체는 믿지 않는다.
+function allowedOrigins(req) {
+  const proto = firstOf(req.headers['x-forwarded-proto']).toLowerCase();
+  const schemes = ['http', 'https'].includes(proto) ? [proto] : ['http', 'https'];
+  const hosts = [firstOf(req.headers['x-forwarded-host']), String(req.headers.host || '').trim()].filter(Boolean);
+  const out = new Set();
+  for (const s of schemes) for (const h of hosts) { const o = normOrigin(`${s}://${h}`); if (o) out.add(o); }
+  for (const p of String(process.env.PUBLIC_ORIGIN || '').split(',')) { const o = normOrigin(p); if (o) out.add(o); }
+  return out;
+}
+
+// 교차 사이트 변경 요청 차단: 브라우저가 밝힌 출처(Sec-Fetch-Site)를 먼저 보고, 없으면 Origin 을 허용 출처와 비교.
 // 둘 다 없으면 브라우저가 아닌 도구(curl·시험)라 통과.
 function sameOrigin(req) {
   const site = req.headers['sec-fetch-site'];
   if (site) return site === 'same-origin' || site === 'none';
   const origin = req.headers.origin;
   if (!origin) return true;
-  let host;
-  try { host = new URL(origin).host; } catch (e) { return false; }
-  if (!host) return false;
-  const mine = [req.headers.host, ...String(req.headers['x-forwarded-host'] || '').split(',')].map(normHost).filter(Boolean);
-  return mine.includes(normHost(host));
+  const o = normOrigin(origin);
+  return Boolean(o) && allowedOrigins(req).has(o);
 }
 
 function createApp({ store, baseline, ai = {} }) {
@@ -111,7 +129,7 @@ function createApp({ store, baseline, ai = {} }) {
     return ws;
   }
 
-  // 변경 요청: 유효한 작업 공간 쿠키가 없으면 401, 화면이 본 작업 공간 세대(expectedWs)와 다르면 409 + 새 상태.
+  // 변경 요청: 유효한 작업 공간 쿠키가 없으면 401, 화면이 본 작업 공간 세대(expectedWs)가 없거나 다르면 409 + 새 상태.
   async function openWorkspace(req, res) {
     const ws = readCookie(req);
     if (!ws || !(await store.hasWorkspace(ws))) {
@@ -119,9 +137,10 @@ function createApp({ store, baseline, ai = {} }) {
       return null;
     }
     const expected = (req.body || {}).expectedWs;
-    if (expected != null && expected !== wsToken(ws)) {
+    const missing = expected == null || expected === '';
+    if (missing || expected !== wsToken(ws)) {
       const { state } = await loadState({ store, ws, baseline });
-      res.status(409).json({ error: WS_CHANGED, state: view(state, meta(ws)) });
+      res.status(409).json({ error: missing ? WS_MISSING : WS_CHANGED, state: view(state, meta(ws)) });
       return null;
     }
     return ws;

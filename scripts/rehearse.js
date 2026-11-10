@@ -30,7 +30,8 @@ async function main() {
   for (const it of items) {
     const first = await call('/api/state');
     const cookie = first.cookie;
-    const parsed = await call('/api/parse', cookie, { text: it.utterance, requestKey: `rh-${it.id}-${Date.now()}` });
+    const ws = first.body.meta ? first.body.meta.ws : undefined; // 변경 요청마다 작업 공간 세대(expectedWs)를 보낸다
+    const parsed = await call('/api/parse', cookie, { text: it.utterance, requestKey: `rh-${it.id}-${Date.now()}`, expectedWs: ws });
     const p = parsed.body.parse || {};
     const pv = parsed.body.preview || {};
     lines.push(`## ${it.id} [${it.category}] ${it.utterance}`, '');
@@ -55,7 +56,7 @@ async function main() {
       for (const sc of pv.scenarios || []) lines.push(`- 시나리오 ${sc.label}: 하회 ${win(sc.windows)}`);
     }
     if (!(p.errors || []).length && parsed.body.parseSeq) {
-      const applied = await call(`/api/parse/${parsed.body.parseSeq}/apply`, parsed.cookie, {});
+      const applied = await call(`/api/parse/${parsed.body.parseSeq}/apply`, parsed.cookie, { expectedWs: ws });
       lines.push(`- 반영: HTTP ${applied.status}${applied.body.error ? ` ${applied.body.error}` : ''}${applied.body.state ? ` → 업무일 ${applied.body.state.meta.bizDate}, 결재 대기 CEO ${applied.body.state.counts.pendingByLevel[2]}·대표 ${applied.body.state.counts.pendingByLevel[1]}·마케팅 ${applied.body.state.counts.pendingByLevel[0]}, 경고 ${applied.body.state.warnings.length}` : ''}`);
     }
     lines.push('');
