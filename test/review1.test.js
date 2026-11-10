@@ -33,8 +33,8 @@ const lv = (s, id) => s.judgments[id].effective.level;
 
 test('R1-1 결제조건 90→45→90 순차 변경은 원래대로 돌아온다', () => {
   const s = run([E('finance.reforecast', { changes: [
-    { kind: 'terms_change', channelId: 'CH-03', fromDays: 90, toDays: 45 },
-    { kind: 'terms_change', channelId: 'CH-03', fromDays: 45, toDays: 90 },
+    { kind: 'terms_change', channelId: 'CH-03', fromDays: 90, toDays: 45, certainty: 'confirmed' },
+    { kind: 'terms_change', channelId: 'CH-03', fromDays: 45, toDays: 90, certainty: 'confirmed' },
   ] })]);
   assert.equal(s.route.cash.days.find((d) => d.date === '2026-07-27').closing, 1921839555);
 });
@@ -64,7 +64,7 @@ test('R1-4 결의 없는 정책 완화는 시나리오일 뿐, 원본 권한을 
 
 test('R1-5 주말 집행일은 다음 영업일 유출로 하회 구간과 대조', () => {
   const s = run([
-    E('finance.reforecast', { changes: [{ kind: 'outflow', date: '2026-07-20', amountKrw: 3000000000, label: '[모의] 큰 유출' }] }),
+    E('finance.reforecast', { changes: [{ kind: 'outflow', date: '2026-07-20', amountKrw: 3000000000, label: '[모의] 큰 유출', certainty: 'confirmed' }] }),
     E('plan.corrected', { planId: 'PLAN-005', settlement_date: '2026-07-19' }, 'marketing'),
   ]);
   assert.equal(s.route.windows[0].start, '2026-07-20');
@@ -82,13 +82,20 @@ test('R1-6 계산에 연결되는 정보 회신은 유효한 값이 필수', () 
 test('R1-7 확정된 기안도 정정으로 권한이 오르면 집행동결', () => {
   const s = run([D('PLAN-005', 'approve', 'masil_ceo'), T('2026-07-18'), E('plan.corrected', { planId: 'PLAN-005', settlement_date: '2026-07-28' }, 'marketing')]);
   assert.equal(s.plans['PLAN-005'].status, 'confirmed');
-  assert.equal(s.plans['PLAN-005'].flags.elevate, true);
+  assert.equal(lv(s, 'PLAN-005'), 2);
+  // 4회차(A1·A2): 확정 뒤 조건 변경은 '변경 재승인 필요'(현재 조건 미승인)로 동결
+  assert.equal(s.plans['PLAN-005'].flags.amended, true);
   assert.equal(s.plans['PLAN-005'].flags.frozen, true);
 });
 
 test('R1-8 그룹 CEO 의 보류는 승인으로 계산하지 않는다', () => {
-  const s = run([D('PLAN-005', 'hold'), D('PLAN-005', 'approve', 'masil_ceo'), E('plan.corrected', { planId: 'PLAN-005', settlement_date: '2026-07-28' }, 'marketing')]);
+  // 4회차: 정정은 조건 변경(amended)으로 따로 다루므로, 조건 그대로 권한만 오르는 재전망으로 같은 성질을 본다
+  const s = run([D('PLAN-005', 'hold'), D('PLAN-005', 'approve', 'masil_ceo'), E('finance.reforecast', { changes: [{ kind: 'outflow', date: '2026-09-07', amountKrw: 4000000000, label: '[모의] 큰 유출', certainty: 'confirmed' }] })]);
+  assert.equal(lv(s, 'PLAN-005'), 2);
   assert.equal(s.plans['PLAN-005'].flags.elevate, true);
+  assert.equal(s.plans['PLAN-005'].flags.frozen, true);
+  const c = run([D('PLAN-005', 'hold'), D('PLAN-005', 'approve', 'masil_ceo'), E('plan.corrected', { planId: 'PLAN-005', settlement_date: '2026-07-28' }, 'marketing')]);
+  assert.equal(c.plans['PLAN-005'].flags.frozen, true);
 });
 
 test('R1-9 도달하지 않은 통보에 대한 거절 회신으로 자동갱신을 피할 수 없다', () => {

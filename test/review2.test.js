@@ -79,7 +79,7 @@ test('R2-4 계약 판정 지문에 성과·회신 값이 들어가 바뀌면 새
 });
 
 test('R2-5 미확정 가정의 조합(연체 지급 + 연 선지급 갱신)에서 생기는 하회도 보수 상신', () => {
-  const s = run([E('finance.reforecast', { changes: [{ kind: 'outflow', date: '2026-09-08', amountKrw: 423145302, label: '[모의] 추가 유출' }] })]);
+  const s = run([E('finance.reforecast', { changes: [{ kind: 'outflow', date: '2026-09-08', amountKrw: 423145302, label: '[모의] 추가 유출', certainty: 'confirmed' }] })]);
   assert.equal(s.judgments['PLAN-005'].effective.level, 2);
 });
 

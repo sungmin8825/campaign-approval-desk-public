@@ -3,6 +3,7 @@ const dates = require('../data/dates');
 const { computePerformance } = require('../engine/performance');
 const { routeAll } = require('../engine/routing');
 const { dueOf } = require('../engine/cash');
+const { inWindow } = require('../engine/windows');
 const { DEFAULT_POLICY, DEFAULT_ASSUMPTIONS, AUTH } = require('../engine/policy');
 const { CONTRACT_ID, CONTRACT_FACTS } = require('./contract');
 const { judgeAll } = require('./judge');
@@ -22,7 +23,8 @@ function initialState(baseline) {
   const { raw } = baseline;
   const plans = {};
   for (const p of raw.plans) {
-    plans[p.plan_id] = { ...p, original: { settlement_date: p.settlement_date, requested_budget_krw: p.requested_budget_krw }, bundleId: BUNDLE_ID, status: 'pending', approvals: [], conditions: null, agreement: null, flags: {}, log: [] };
+    // termsRev: 승인 대상 조건(금액·집행일) 판 — 결재는 그 판을 승인한 것으로만 센다(A1)
+    plans[p.plan_id] = { ...p, original: { settlement_date: p.settlement_date, requested_budget_krw: p.requested_budget_krw }, bundleId: BUNDLE_ID, termsRev: 0, committed: null, status: 'pending', approvals: [], conditions: null, agreement: null, flags: {}, log: [] };
   }
   return {
     raw,
@@ -46,7 +48,7 @@ function initialState(baseline) {
     aiMemos: {},
     aiParses: [],
     plans,
-    bundles: { [BUNDLE_ID]: { id: BUNDLE_ID, planIds: Object.keys(plans), total: raw.plans.reduce((s, p) => s + p.requested_budget_krw, 0), submittedAt: '2026-07-01' } },
+    bundles: { [BUNDLE_ID]: { id: BUNDLE_ID, root: BUNDLE_ID, planIds: Object.keys(plans), total: raw.plans.reduce((s, p) => s + p.requested_budget_krw, 0), submittedAt: '2026-07-01' } },
     contract: { status: 'received', decision: null, terms: { fixedFeeKrw: CONTRACT_FACTS.fixedFeeKrw }, proposed: null, notice: null, conditions: null, flags: {}, log: [] },
     judgments: {},
     route: null,
@@ -81,21 +83,39 @@ function recompute(state) {
   state.route = route;
   const before = state.judgments;
   state.judgments = judgeAll(state, route);
-  // 판정이 바뀐 건: 결재대기면 '낡음 → 재상신', 승인됐는데 권한이 올라가면 '권한상향필요·집행동결'(R12)
+  // 판정이 바뀐 건은 '낡음'(결재대기면 재상신)
   for (const [id, j] of Object.entries(state.judgments)) {
     if (!before[id] || before[id].version === j.version) continue;
     const item = id === CONTRACT_ID ? state.contract : state.plans[id];
     item.flags.stale = true;
-    // 보류·거절은 승인이 아니다 — 실제 승인·조건부 승인만 권한 충족으로 센다(R12).
-    const top = Math.max(-1, ...(item.approvals || []).filter((a) => a.decision === 'approve' || a.decision === 'conditional').map((a) => a.level));
-    const notExecuted = id !== CONTRACT_ID && dates.nextBusinessDay(item.settlement_date) >= state.bizDate;
-    if (id !== CONTRACT_ID && ['approved', 'conditional', 'confirmed', 'auto_confirmed'].includes(item.status) && notExecuted && top < j.effective.level) {
-      item.flags.elevate = true;
-      item.flags.frozen = true;
-    }
     state.history.push({ seq: state.seq, bizDate: state.bizDate, kind: 'judgment', itemId: id, from: before[id].effective.level, to: j.effective.level, version: j.version });
   }
+  refreshControl(state);
   refreshBlocked(state);
+}
+
+// 권한상향·변경 재승인·동결·통제위반은 매 재생마다 현재 사실로 계산한다(사건 순서와 무관, A2~A4).
+function refreshControl(state) {
+  const windows = state.route.windows;
+  for (const [id, plan] of Object.entries(state.plans)) {
+    const need = state.judgments[id].effective.level;
+    const top = clock.currentTop(plan);
+    const outflow = dates.nextBusinessDay(plan.settlement_date);
+    const f = plan.flags;
+    // 권한상향필요: 현재 조건을 낮은 권한이 승인했는데 필요한 권한이 올라감(집행 전만). 권한 미경유 자동확정 건은 제외.
+    f.elevate = ['approved', 'conditional', 'confirmed'].includes(plan.status) && outflow >= state.bizDate && top >= 0 && top < need;
+    // 변경 재승인 필요: 승인·확정 뒤 금액·집행일이 바뀌었는데 필요 권한이 현재 조건을 승인하지 않음
+    let decidedRev = null;
+    if (['confirmed', 'auto_confirmed'].includes(plan.status)) decidedRev = plan.committed ? plan.committed.termsRev : null;
+    else if (['approved', 'conditional'].includes(plan.status)) {
+      const last = [...plan.approvals].reverse().find((a) => a.decision === 'approve' || a.decision === 'conditional');
+      decidedRev = last ? last.termsRev || 0 : null;
+    }
+    f.amended = decidedRev !== null && plan.termsRev > decidedRev && top < need;
+    f.frozen = f.elevate || f.amended || Boolean(f.heldFrozen);
+    // 통제위반: 권한 미경유 자동확정 건의 유출일이 현재 하회 구간 안 — 한 번 켜지면 유지
+    if (plan.status === 'auto_confirmed' && inWindow(windows, outflow)) f.violation = true;
+  }
 }
 
 // 집행차단은 현재 사실로 계산한다: 집행일(영업일 보정)이 지났거나 오늘인데, 확정기한 전 집행이고, 유효한 승인이 없으면 차단.
@@ -109,38 +129,38 @@ function refreshBlocked(state) {
   }
 }
 
+// 금액·집행일이 실제로 바뀌면 승인 대상 조건 판을 올린다(A1)
+function bumpTerms(plan, from) {
+  if (plan.settlement_date !== from.settlement_date || plan.requested_budget_krw !== from.requested_budget_krw) plan.termsRev += 1;
+}
+
 const APPLY = {
   'decision.made'(state, e) {
     const p = e.payload;
     const entry = { role: e.actor, level: AUTH[e.actor], decision: p.decision, version: p.judgmentVersion, reason: p.reason, conditions: p.conditions || null, at: state.bizDate, seq: e.seq };
     if (p.itemId === CONTRACT_ID) return contractFlow.applyDecision(state, entry, p);
     const plan = state.plans[p.itemId];
-    plan.approvals.push(entry);
+    plan.approvals.push({ ...entry, termsRev: plan.termsRev });
     plan.flags.stale = false;
+    // 상향·변경·동결 표시는 재생 계산(refreshControl)이 현재 조건의 결재로 다시 정한다.
     if (['confirmed', 'auto_confirmed'].includes(plan.status)) {
-      // 이미 확정된 건(철회 불가)의 상위 추가 결재: 승인이면 동결 해제, 보류면 확정 유지 + 동결 유지.
+      // 이미 확정된 건(철회 불가)의 상위 추가 결재: 승인이면 보류 동결 해제, 보류면 확정 유지 + 동결.
       if (p.decision === 'approve') {
-        plan.flags.elevate = false;
-        plan.flags.frozen = false;
+        plan.flags.heldFrozen = false;
       } else {
-        plan.flags.frozen = true;
+        plan.flags.heldFrozen = true;
         plan.holdReason = p.reason;
       }
     } else if (p.decision === 'approve') {
       plan.status = 'approved';
-      plan.flags.elevate = false;
-      plan.flags.frozen = false;
       plan.flags.blocked = false;
     } else if (p.decision === 'conditional') {
       plan.status = 'conditional';
       plan.conditions = p.conditions;
       plan.agreement = null;
-      plan.flags.elevate = false;
-      plan.flags.frozen = false;
       plan.flags.blocked = false;
     } else if (p.decision === 'reject') {
       plan.status = 'rejected';
-      plan.flags.frozen = false;
     } else {
       plan.status = 'hold';
       plan.holdReason = p.reason;
@@ -149,24 +169,38 @@ const APPLY = {
   'plan.corrected'(state, e) {
     const p = e.payload;
     const plan = state.plans[p.planId];
+    const from = { settlement_date: plan.settlement_date, requested_budget_krw: plan.requested_budget_krw };
     if (p.settlement_date !== undefined) plan.settlement_date = p.settlement_date;
     if (p.requested_budget_krw !== undefined) plan.requested_budget_krw = p.requested_budget_krw;
-    plan.log.push({ seq: e.seq, kind: 'corrected', note: p.note || null });
+    bumpTerms(plan, from);
+    plan.log.push({ seq: e.seq, kind: 'corrected', note: p.note || null, from, termsRev: plan.termsRev, at: state.bizDate });
   },
   'bundle.resubmitted'(state, e) {
     const id = `BND-변경${Object.keys(state.bundles).length}`;
     const items = e.payload.items;
+    // 계보: 파생 묶음은 옮겨 온 기안의 이전 묶음 뿌리(원안)를 잇는다(R15)
+    const first = state.bundles[state.plans[items[0].planId].bundleId];
+    const root = first.root || first.id;
     for (const it of items) {
       const plan = state.plans[it.planId];
       const old = state.bundles[plan.bundleId];
       old.planIds = old.planIds.filter((x) => x !== it.planId); // 원 묶음 총액은 보존(R15)
-      plan.bundleId = id;
+      const from = { settlement_date: plan.settlement_date, requested_budget_krw: plan.requested_budget_krw };
       if (it.requested_budget_krw !== undefined) plan.requested_budget_krw = it.requested_budget_krw;
+      if (it.settlement_date !== undefined) plan.settlement_date = it.settlement_date;
+      bumpTerms(plan, from);
+      // 이전 결재는 지우지 않고 이력으로 — 거절했던 권한 이상만 재심(R15)
+      const rejectedBy = plan.approvals.filter((a) => a.decision === 'reject').map((a) => a.level);
+      if (rejectedBy.length) plan.reviewFloor = Math.max(plan.reviewFloor === undefined ? -1 : plan.reviewFloor, ...rejectedBy);
+      plan.log.push({ seq: e.seq, kind: 'resubmitted', from: old.id, to: id, prior: plan.approvals, status: plan.status, termsRev: plan.termsRev, at: state.bizDate });
+      plan.bundleId = id;
       plan.status = 'pending';
       plan.approvals = [];
+      plan.conditions = null;
+      plan.agreement = null;
       plan.flags = {};
     }
-    state.bundles[id] = { id, planIds: items.map((x) => x.planId), total: items.reduce((s, x) => s + state.plans[x.planId].requested_budget_krw, 0), submittedAt: state.bizDate };
+    state.bundles[id] = { id, root, planIds: items.map((x) => x.planId), total: items.reduce((s, x) => s + state.plans[x.planId].requested_budget_krw, 0), submittedAt: state.bizDate };
   },
   'finance.reforecast'(state, e) {
     for (const c of e.payload.changes) {

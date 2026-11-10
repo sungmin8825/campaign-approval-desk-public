@@ -42,6 +42,8 @@ function applyDecision(state, entry, p) {
   c.flags.stale = false;
   if (p.decision === 'renew') {
     c.status = 'renewed';
+    // 합의 고정 피(역제안 수락 등)로 체결하면 그 조건으로 — 없으면 기존 조건 그대로
+    if (p.terms && p.terms.fixedFeeKrw) c.terms = { fixedFeeKrw: p.terms.fixedFeeKrw };
     c.proposed = null;
     c.notice = null; // 옛 통보·회신은 더는 계약을 바꾸지 못한다
   } else if (p.decision === 'change' || p.decision === 'terminate') {
@@ -75,7 +77,10 @@ function applyTaskUpdate(state, p) {
   c.notice.evidence = p.evidence;
   const inTime = state.bizDate <= CONTRACT_FACTS.noticeDeadline;
   if (!inTime) {
-    c.flags.lateNotice = true; // 기한 뒤 도달 — 효력은 계약 원문 확인 필요
+    // 기한 뒤 도달 — 효력은 계약 원문 확인 필요. 갇히지 않게: 조건변경은 상대 회신을 받는 협상중, 해지는 효력 미확인(재결정 가능)
+    c.flags.lateNotice = true;
+    c.log.push({ kind: 'late_notice', no: c.notice.no, notice: c.notice.kind, at: state.bizDate });
+    if (c.status === 'notice_pending') c.status = c.notice.kind === 'change' ? 'negotiating' : 'effect_unknown';
     return;
   }
   if (c.notice.kind === 'terminate') c.status = 'terminated';
@@ -110,6 +115,10 @@ function onDay(state, day) {
   if (day > CONTRACT_FACTS.expiry && c.status === 'negotiating') {
     c.status = 'effect_unknown';
     c.log.push({ kind: 'expired_in_negotiation', at: day });
+  }
+  if (day > CONTRACT_FACTS.expiry && c.status === 'notice_pending') {
+    c.status = 'effect_unknown'; // 도달 확인 없이 만료 — 효력 미확인으로 다시 결정
+    c.log.push({ kind: 'expired_notice_pending', at: day });
   }
 }
 

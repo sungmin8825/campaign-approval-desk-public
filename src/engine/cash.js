@@ -2,14 +2,19 @@
 const dates = require('../data/dates');
 const { HORIZON } = require('./policy');
 
-// 채권의 현재 만기: 결제조건 변경(사건 순서대로 행의 현재 조건에 적용) → 만기 변경.
-// 미확정 연기 시나리오(adverseOnly)는 만기를 늦추기만 한다 — 뒤의 덜 불리한 요청이 앞의 불리한 가능성을 지우지 못하게.
-function dueOf(r, overlays) {
+// 채권의 현재 결제 일수 — 결제조건 변경을 사건 순서대로 그 행의 현재 일수에 적용(재전망 검증도 이 값을 쓴다)
+function termsDaysOf(r, overlays) {
   let days = dates.diffDays(r.due_date, r.invoice_date);
   for (const t of overlays) {
     if (t.kind === 'terms_change' && r.channel_id === t.channelId && days === t.fromDays) days = t.toDays;
   }
-  let due = dates.addDays(r.invoice_date, days);
+  return days;
+}
+
+// 채권의 현재 만기: 결제조건 변경(사건 순서대로 행의 현재 조건에 적용) → 만기 변경.
+// 미확정 연기 시나리오(adverseOnly)는 만기를 늦추기만 한다 — 뒤의 덜 불리한 요청이 앞의 불리한 가능성을 지우지 못하게.
+function dueOf(r, overlays) {
+  let due = dates.addDays(r.invoice_date, termsDaysOf(r, overlays));
   for (const sh of overlays) {
     if (sh.kind !== 'ar_shift' || !sh.arIds.includes(r.ar_id)) continue;
     due = sh.adverseOnly ? (sh.toDate > due ? sh.toDate : due) : sh.toDate;
@@ -68,4 +73,4 @@ function simulateCash(raw, { assumptions, overlays = [] }) {
   return { opening, openingDate: last.date, covenantMin: last.covenant_min_krw, days };
 }
 
-module.exports = { simulateCash, dueOf };
+module.exports = { simulateCash, dueOf, termsDaysOf };

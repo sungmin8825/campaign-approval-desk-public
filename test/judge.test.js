@@ -59,8 +59,10 @@ test('T26 승인된 기안의 집행일을 하회 구간 안으로 정정 → �
     { type: 'plan.corrected', actor: 'marketing', payload: { planId: 'PLAN-005', settlement_date: '2026-07-28', note: '에이전시 일정 조율' } },
   ]);
   assert.equal(s.judgments['PLAN-005'].effective.level, 2);
-  assert.equal(s.plans['PLAN-005'].flags.elevate, true);
+  // 4회차(A1·A2): 정정으로 조건이 바뀌면 옛 승인은 새 조건의 승인이 아니다 → '변경 재승인 필요'(그룹 CEO)·집행동결
+  assert.equal(s.plans['PLAN-005'].flags.amended, true);
   assert.equal(s.plans['PLAN-005'].flags.frozen, true);
+  assert.equal(s.tasks.find((t) => t.id === 'reapproval:PLAN-005').owner, 'group_ceo');
 });
 
 test('결재대기 건이 낡으면 표시되고, 결정하면 낡음이 풀림', () => {
