@@ -2,6 +2,9 @@
 const { project } = require('./project');
 const { validateEvent } = require('./validate');
 
+// 재생 예외 원문(내부 변수명·영어 예외문)은 응답에 싣지 않는다 — 원문은 서버 로그에만.
+const REPLAY_FAILED = '처리할 수 없는 사건이에요 — 입력 값을 확인해 주세요';
+
 async function loadState({ store, ws, baseline }) {
   const events = await store.listEvents(ws);
   return { events, state: project(baseline, events) };
@@ -29,11 +32,14 @@ async function submitEvent({ store, ws, baseline, event, sourceKind = '면접입
   try {
     next = project(baseline, [...events, { ...record, seq: events.length + 1 }]);
   } catch (err) {
-    return { ok: false, code: 422, error: `처리할 수 없는 사건이에요: ${err.message}`, state };
+    console.error(`사건 재생 실패(${event.type}): ${err.stack || err.message}`);
+    return { ok: false, code: 422, error: REPLAY_FAILED, state };
   }
   const r = await store.append(ws, events.length, record);
   if (!r.ok) {
-    return { ok: false, code: 409, error: r.reason === 'duplicate' ? '이미 처리된 요청이에요.' : '다른 변경이 먼저 반영됐어요. 새 상태를 보고 다시 시도해 주세요.', state };
+    // 그사이 다른 요청이 먼저 저장됐다 — 요청 전 상태가 아니라 다시 읽은 최신 상태를 돌려준다(화면이 낡은 상태로 덮이지 않게).
+    const latest = (await loadState({ store, ws, baseline })).state;
+    return { ok: false, code: 409, error: r.reason === 'duplicate' ? '이미 처리된 요청이에요.' : '다른 변경이 먼저 반영됐어요. 새 상태를 보고 다시 시도해 주세요.', state: latest };
   }
   return { ok: true, seq: r.seq, state: next };
 }
@@ -45,7 +51,8 @@ function previewImpact(baseline, events, candidate) {
   try {
     after = project(baseline, [...events, { ...candidate, seq: events.length + 1, bizDate: before.bizDate }]);
   } catch (err) {
-    return { ok: false, error: err.message };
+    console.error(`미리보기 재생 실패(${candidate.type}): ${err.stack || err.message}`);
+    return { ok: false, error: REPLAY_FAILED };
   }
   const changed = [];
   for (const [id, j] of Object.entries(after.judgments)) {
@@ -91,4 +98,4 @@ function previewImpact(baseline, events, candidate) {
   };
 }
 
-module.exports = { loadState, submitEvent, previewImpact };
+module.exports = { loadState, submitEvent, previewImpact, REPLAY_FAILED };
