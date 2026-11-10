@@ -78,7 +78,7 @@ const NUM_BYPASS = [
 ];
 // 열거 서수 허용의 경계: 순위 주장(…번째다·…번째로 높다)은 수
 // 3차 M8(GPT R06): 서수 + 열거 명사가 아닌 명사(구간·계약 통보)는 순번 사실이라 수
-const ORDINAL_BYPASS = ['공헌이익은 세 번째로 높다. {{amount}}', '실질 ROAS 순위는 두 번째다. {{amount}}', '공헌이익은 셋째다. {{amount}}', '광고비는 다섯 번째 근거다. {{amount}}', '노출은 수만 명이다. {{amount}}', '노출은 수만원이다. {{amount}}', '노출은 몇만 건이다. {{amount}}', '두 번째 구간은 없다. {{window}}', '두 번째 계약 통보는 기한 뒤라 무효다. {{amount}}'];
+const ORDINAL_BYPASS = ['공헌이익은 세 번째로 높다. {{amount}}', '실질 ROAS 순위는 두 번째다. {{amount}}', '공헌이익은 셋째다. {{amount}}', '광고비는 다섯 번째 근거다. {{amount}}', '노출은 수만 명이다. {{amount}}', '노출은 수만원이다. {{amount}}', '노출은 몇만 건이다. {{amount}}', '두 번째 구간은 없다. {{window}}', '두 번째 계약 통보는 기한 뒤라 무효다. {{amount}}', '세 가지 근거로 감액을 권한다. {{amount}}'];
 
 test('M1 열거 서수(둘째,·두 번째 근거)만 허용하고 순위 주장 서수는 거부', () => {
   for (const t of ORDINAL_BYPASS) assert.equal(render(t).ok, false, t);
@@ -113,7 +113,7 @@ const GOOD = [
   ['구조조정 중이라 보수적으로 본다. {{amount}}'],
   ['십분 고려해도 승인하기 어렵다. {{amount}}'],
   ['배송비 가정은 미확인이다. {{amount}}'],
-  ['세 가지 근거로 감액을 권한다. {{amount}}'],
+  // 4차 A4(GPT N05): '세 가지 근거로'는 수량(고유어 수사 + 가지)이라 거부 — ORDINAL_BYPASS 로 옮김
   ['두 번째 근거는 {{rankProfit}} 이다.'],
   ['여러 건 중 하나이며 {{bundleTotal}} 기준으로 본다.'],
   ['요청액 {{amount}}, 예상 GMV {{expectedGmv}} 는 승인 근거가 아니다(R9).'],

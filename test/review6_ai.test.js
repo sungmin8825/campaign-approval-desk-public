@@ -175,6 +175,7 @@ const GPT_R06_NORMAL = [
 
 // ---- 정상 말뭉치 ③ 기존 시험의 정상 단언 전부(review5_ai GOOD·M5·재시도·M3, review4_ai D3·D5, memo·review2·review3·api) ----
 // review5_ai GOOD 의 '두 번째 구간은 없다'·'두 번째 계약 통보는 기한 뒤라 무효다' 는 M8 로 거부가 맞아 뺐다(M8 시험에서 거부 확인).
+// 4차 A4(GPT N05): review5_ai GOOD 의 '세 가지 근거로 감액을 권한다' 는 수량 표현이라 거부가 맞아 뺐다(review5_ai ORDINAL_BYPASS·review7_ai 에서 거부 확인).
 const EXISTING_GOOD = [
   ['이 캠페인 {{campaignRoas}} 로 보아 성과가 하위권이다.'],
   ['이월 예산은 없고 이번 분기 집행만 본다. {{amount}}'],
@@ -190,7 +191,6 @@ const EXISTING_GOOD = [
   ['구조조정 중이라 보수적으로 본다. {{amount}}'],
   ['십분 고려해도 승인하기 어렵다. {{amount}}'],
   ['배송비 가정은 미확인이다. {{amount}}'],
-  ['세 가지 근거로 감액을 권한다. {{amount}}'],
   ['두 번째 근거는 {{rankProfit}} 이다.'],
   ['여러 건 중 하나이며 {{bundleTotal}} 기준으로 본다.'],
   ['요청액 {{amount}}, 예상 GMV {{expectedGmv}} 는 승인 근거가 아니다(R9).'],
@@ -347,7 +347,8 @@ test('M7 Fable-NEW2a 맨 현업·자체 판단·내부 승인 절차·선에서 
 // ---- M8 열거 서수만 허용 ----
 test('M8 Fable-NEW2b 열거 서수(첫째는·둘째는·첫째로·첫 번째로·두 번째로·첫 번째 근거)는 통과', () => {
   for (const [t, id = 'PLAN-001'] of [
-    ['핵심 쟁점은 두 가지입니다. 첫째는 집행일 {{settlement}}이 하회 구간 안이라는 점이고, 둘째는 실질 ROAS {{realRoas}}가 음수라는 점입니다.'],
+    // 4차 A4(GPT N05): '두 가지입니다'는 수량이라 거부(review7_ai A4 에서 확인) — 열거 서수만 남긴 문장으로 바꿨다
+    ['핵심 쟁점은 다음과 같습니다. 첫째는 집행일 {{settlement}}이 하회 구간 안이라는 점이고, 둘째는 실질 ROAS {{realRoas}}가 음수라는 점입니다.'],
     ['첫 번째로 묶음 총액 {{bundleTotal}}이 한도를 넘고, 두 번째로 {{dependsOn}} 가정이 확인되지 않았습니다.', 'PLAN-018'],
     ['첫째로 {{amount}}이 크고, 둘째로 {{realRoas}}가 음수입니다.'],
     ['셋째도 같습니다. {{amount}}'],
