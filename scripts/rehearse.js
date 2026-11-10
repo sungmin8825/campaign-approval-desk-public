@@ -2,9 +2,10 @@
 // 면접 리허설: 면접관 발화(JSON 배열)를 앱의 "말로 입력"에 넣고 해석·미리보기·반영 결과를 기록한다.
 // 사용: node scripts/rehearse.js <발화.json> <결과.md> [앱 주소]
 // 발화마다 새 작업 공간(쿠키)을 쓰므로 서로 섞이지 않는다. AI 호출 1회/발화.
+// 개발 중 리허설 도구(앱 실행에는 필요 없음). 주의: 운영 앱 주소를 주면 발화마다 실제 AI 호출(과금)이 일어난다.
 const fs = require('node:fs');
 
-const [inFile, outFile, base = 'https://app-7gag.axhub.app'] = process.argv.slice(2);
+const [inFile, outFile, base = 'http://localhost:3000'] = process.argv.slice(2);
 if (!inFile || !outFile) {
   console.error('사용: node scripts/rehearse.js <발화.json> <결과.md> [앱 주소]');
   process.exit(2);
