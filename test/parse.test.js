@@ -18,7 +18,7 @@ test('구조화 출력 스키마: 종류는 허용 목록, 내용은 JSON 문자
 test('결제조건 연장 문장 → 재전망 사건, 검증 통과, 미리보기에 하회 구간 변화', async () => {
   const llm = reply({
     type: 'finance.reforecast', actor: 'finance',
-    payload_json: JSON.stringify({ changes: [{ kind: 'terms_change', channelId: 'CH-03', fromDays: 90, toDays: 120, label: 'LC-0001 결제조건 90→120일' }] }),
+    payload_json: JSON.stringify({ changes: [{ kind: 'terms_change', channelId: 'CH-03', fromDays: 90, toDays: 120, label: 'LC-0001 결제조건 90→120일', certainty: 'confirmed' }] }),
     explanation: 'LC-0001(CH-03) 결제조건을 90일에서 120일로 늘리는 재전망', uncertain: false, missing: [],
   });
   const r = await parseEventText('재무팀: LC-0001 정산이 30일 더 늦어져 120일 조건이 됐다고 통보받음', s, { llm });
@@ -71,7 +71,7 @@ test('JSON 이 깨진 응답은 해석 실패로 처리', async () => {
 
 test('재전망 내용을 changes 로 감싸지 않은 응답도 정해진 모양으로 바로잡는다(운영 실측 사례)', async () => {
   const llm = reply({
-    type: 'finance.reforecast', actor: 'masil_ceo',
+    type: 'finance.reforecast', actor: 'finance', // 4회차 B4: 재전망은 재무팀만(운영 실측 응답은 masil_ceo)
     payload_json: JSON.stringify({ kind: 'inflow', date: '2026-07-25', amountKrw: 1500000000, label: '그룹 운영자금 대여', source: 'group_support', certainty: 'unconfirmed' }),
     explanation: '그룹 대여', uncertain: true, missing: [],
   });
