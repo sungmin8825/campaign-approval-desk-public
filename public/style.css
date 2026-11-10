@@ -80,6 +80,9 @@ td.num, th.num { text-align: right; font-variant-numeric: tabular-nums; }
 .memo { border: 1px solid var(--ai); background: var(--ai-soft); border-radius: 8px; padding: 10px; white-space: pre-wrap; }
 .formrow { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin: 6px 0; }
 .formrow label { color: var(--muted); }
+/* 재전망 해소 대상 체크 목록: 한 줄에 하나씩 */
+.formrow.checks { flex-direction: column; align-items: flex-start; gap: 4px; border: 1px dashed var(--line); border-radius: 8px; padding: 8px; }
+.formrow.checks label { color: var(--ink); }
 .actions { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
 .diff { color: var(--warn); font-weight: 600; }
 #toast { position: fixed; right: 16px; bottom: 16px; max-width: 420px; z-index: 20; }
