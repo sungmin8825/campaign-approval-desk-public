@@ -79,3 +79,26 @@ test('2차 병합: 화면 데이터에 보류 최고 권한(heldLevel)·닫힌 �
   assert.equal(v.cash.closedScenarios.length, 1);
   assert.ok('concludedLevel' in v.contract);
 });
+
+test('3차 병합: 보류권자가 판정 권한보다 높으면 변경 재승인 작업 담당·제목도 보류권자 기준', () => {
+  const s = run([
+    decide('PLAN-005', 'masil_ceo'),
+    E('clock.advanced', { to: '2026-07-18' }, 'finance'),
+    E('plan.corrected', { planId: 'PLAN-005', requested_budget_krw: 9500000 }, 'marketing'),
+    decide('PLAN-005', 'group_ceo', 'hold'),
+  ]);
+  const t = s.tasks.find((x) => x.id === 'reapproval:PLAN-005');
+  assert.ok(t, '재승인 작업');
+  assert.equal(t.owner, 'group_ceo');
+  assert.match(t.title, /그룹 CEO/);
+});
+
+test('3차 병합: AI 해석을 미확정으로 낮추면 해소 대상(resolves)도 지운다', async () => {
+  const { parseEventText } = require('../src/ai/parse');
+  const s0 = run([E('finance.reforecast', { changes: [{ kind: 'outflow', date: '2026-09-09', amountKrw: 2000000000, certainty: 'unconfirmed', label: '예상 유출' }] }, 'finance')]);
+  const llm = async () => ({ ok: true, model: 'fake', text: JSON.stringify({ type: 'finance.reforecast', actor: 'finance', payload_json: JSON.stringify({ changes: [{ kind: 'outflow', date: '2026-09-09', amountKrw: 2000000000, certainty: 'confirmed', label: '확정', resolves: [1] }] }), explanation: '추정', uncertain: true, missing: [] }) });
+  const r = await parseEventText('9/9 유출이 확정된 것 같다', s0, { llm });
+  assert.equal(r.event.payload.changes[0].certainty, 'unconfirmed');
+  assert.ok(!('resolves' in r.event.payload.changes[0]));
+  assert.deepEqual(r.errors, []);
+});

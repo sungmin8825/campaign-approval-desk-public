@@ -92,7 +92,8 @@ function downgradeUncertain(event, { uncertain, missing }) {
   }
   if (event.type === 'finance.reforecast' && Array.isArray(p.changes)) {
     if (p.changes.some((c) => c && c.certainty !== 'unconfirmed')) notes.push(`${why} 재전망 항목을 미확정으로 낮췄어요 — 불리한 것은 시나리오로만, 유리한 것은 반영하지 않아요.`);
-    for (const c of p.changes) if (c && typeof c === 'object') c.certainty = 'unconfirmed';
+    // 미확정 항목은 시나리오를 닫을 수 없다(resolves 는 확정 항목에만) — 낮추면서 함께 지운다
+    for (const c of p.changes) if (c && typeof c === 'object') { c.certainty = 'unconfirmed'; delete c.resolves; }
   }
   if (event.type === 'policy.changed' && p.resolved) {
     p.resolved = false;

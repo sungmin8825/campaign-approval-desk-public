@@ -69,7 +69,8 @@ function deriveTasks(state) {
       add({ id: `elevation:${id}`, kind: 'elevation', title: `${id} 권한 상향 — 상위 결재 필요(집행 동결)`, owner: 'group_ceo', itemId: id, due: reDue(p) });
     }
     if (p.flags.amended) {
-      const need = state.judgments[id].effective.level;
+      // 보류권자가 더 높으면 그 이상만 결정할 수 있다(validate 와 같은 기준) — 담당·제목도 그 기준
+      const need = Math.max(state.judgments[id].effective.level, p.heldLevel == null ? -1 : p.heldLevel);
       add({ id: `reapproval:${id}`, kind: 'reapproval', title: `${id} 승인·확정 뒤 금액·집행일 변경 — ${AUTH_LABEL[need]} 재승인 필요(집행 동결)`, owner: LEVEL_ROLE[need], itemId: id, due: reDue(p) });
     }
     if (p.status !== 'rejected' && beyondHorizon(p)) {
