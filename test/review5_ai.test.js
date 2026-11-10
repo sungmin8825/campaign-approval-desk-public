@@ -77,7 +77,8 @@ const NUM_BYPASS = [
   '{{amount}}. 삼 배의 효율이다.',
 ];
 // 열거 서수 허용의 경계: 순위 주장(…번째다·…번째로 높다)은 수
-const ORDINAL_BYPASS = ['공헌이익은 세 번째로 높다. {{amount}}', '실질 ROAS 순위는 두 번째다. {{amount}}', '공헌이익은 셋째다. {{amount}}', '광고비는 다섯 번째 근거다. {{amount}}', '노출은 수만 명이다. {{amount}}', '노출은 수만원이다. {{amount}}', '노출은 몇만 건이다. {{amount}}'];
+// 3차 M8(GPT R06): 서수 + 열거 명사가 아닌 명사(구간·계약 통보)는 순번 사실이라 수
+const ORDINAL_BYPASS = ['공헌이익은 세 번째로 높다. {{amount}}', '실질 ROAS 순위는 두 번째다. {{amount}}', '공헌이익은 셋째다. {{amount}}', '광고비는 다섯 번째 근거다. {{amount}}', '노출은 수만 명이다. {{amount}}', '노출은 수만원이다. {{amount}}', '노출은 몇만 건이다. {{amount}}', '두 번째 구간은 없다. {{window}}', '두 번째 계약 통보는 기한 뒤라 무효다. {{amount}}'];
 
 test('M1 열거 서수(둘째,·두 번째 근거)만 허용하고 순위 주장 서수는 거부', () => {
   for (const t of ORDINAL_BYPASS) assert.equal(render(t).ok, false, t);
@@ -168,11 +169,10 @@ const GOOD = [
   ['연체 AP만 지급한다는 가정이다. {{dependsOn}}', 'PLAN-004'],
   ['청구일 기준 만기가 늦어 잔액이 낮다. {{windowMin}}'],
   ['동일조건 자동 갱신을 막으려면 통보가 필요하다. {{noticeDeadline}}', 'CT-INF-001'],
-  ['두 번째 구간은 없다. {{window}}'],
   ['둘째, 실질 ROAS 는 {{realRoas}} 이다.'],
   ['팔로워 수만으로 판단하지 않는다. {{realRoas}}'],
   ['“일정 확인 요청”만 남긴다. {{deadline}}'],
-  ['두 번째 계약 통보는 기한 뒤라 무효다. {{noticeDeadline}}', 'CT-INF-001'],
+  // 3차 M8(GPT R06): '두 번째 구간은 없다'·'두 번째 계약 통보는 기한 뒤라 무효다'는 순번 사실이라 거부 — ORDINAL_BYPASS 로 옮김
 ];
 
 test('M1 M2 M5 Fable-NEW1·NEW2·NEW4 오탐 회귀: 정상 메모 60개 이상(이번·일부·이월·구조·조건·조정·삼성·사업·오늘·일정·이 캠페인·원안·만큼 포함, 역할 이름 없이 권고)은 계속 채택', async () => {
