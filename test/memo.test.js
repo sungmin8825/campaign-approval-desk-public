@@ -36,7 +36,8 @@ test('T15 AI 가 사실에 없는 숫자를 쓰면 두 번까지 시도 후 템�
   const m = await generateMemo(s, 'PLAN-001', { llm });
   assert.equal(calls, 2);
   assert.equal(m.mode, 'template');
-  assert.ok(m.aiRejected && m.aiRejected.unknown.includes('3'));
+  // rulings5 F6: 숫자 거부 사유에 앞뒤 6자 맥락(재시도 때 자리를 알 수 있게)
+  assert.ok(m.aiRejected && m.aiRejected.unknown.includes('3 (…캠페인은 3억원 손실이…)'), String(m.aiRejected && m.aiRejected.unknown));
 });
 
 test('AI 가 사실 키만 쓰면 AI 메모로 채택(서버가 값으로 바꿈)', async () => {
