@@ -33,8 +33,8 @@ const lv = (s, id) => s.judgments[id].effective.level;
 
 test('R1-1 결제조건 90→45→90 순차 변경은 원래대로 돌아온다', () => {
   const s = run([E('finance.reforecast', { changes: [
-    { kind: 'terms_change', channelId: 'CH-03', fromDays: 90, toDays: 45 },
-    { kind: 'terms_change', channelId: 'CH-03', fromDays: 45, toDays: 90 },
+    { kind: 'terms_change', channelId: 'CH-03', fromDays: 90, toDays: 45, certainty: 'confirmed' },
+    { kind: 'terms_change', channelId: 'CH-03', fromDays: 45, toDays: 90, certainty: 'confirmed' },
   ] })]);
   assert.equal(s.route.cash.days.find((d) => d.date === '2026-07-27').closing, 1921839555);
 });
@@ -64,7 +64,7 @@ test('R1-4 결의 없는 정책 완화는 시나리오일 뿐, 원본 권한을 
 
 test('R1-5 주말 집행일은 다음 영업일 유출로 하회 구간과 대조', () => {
   const s = run([
-    E('finance.reforecast', { changes: [{ kind: 'outflow', date: '2026-07-20', amountKrw: 3000000000, label: '[모의] 큰 유출' }] }),
+    E('finance.reforecast', { changes: [{ kind: 'outflow', date: '2026-07-20', amountKrw: 3000000000, label: '[모의] 큰 유출', certainty: 'confirmed' }] }),
     E('plan.corrected', { planId: 'PLAN-005', settlement_date: '2026-07-19' }, 'marketing'),
   ]);
   assert.equal(s.route.windows[0].start, '2026-07-20');

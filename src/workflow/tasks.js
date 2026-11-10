@@ -100,7 +100,8 @@ function deriveTasks(state) {
     add({ id: `assumption_check:${k}`, kind: 'assumption_check', title: `가정 확인: ${ASSUMPTION_INFO[k].label} — 확인 전까지 ${items.join('·')} 높은 권한 상신`, owner: ASSUMPTION_INFO[k].owner, itemId: null, items: items.sort(), due: null });
   }
 
-  for (const r of state.overlays.filter((o) => o.source === 'finance')) {
+  // 확정 반영된 재전망 항목은 출처(재무·영업 회수 등)와 무관하게 재무팀 재검토(설계 §9.1)
+  for (const r of state.overlays.filter((o) => o.seq != null)) {
     add({ id: `reforecast_report:${r.seq}`, kind: 'reforecast_report', title: `재전망 반영(${r.label}) — 영향 판정 재검토·재무 보고 갱신`, owner: 'finance', itemId: null, due: null });
   }
 

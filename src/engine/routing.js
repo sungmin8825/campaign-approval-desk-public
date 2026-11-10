@@ -39,12 +39,22 @@ function routePlan(plan, { windows, bundleTotal, policy }) {
   return { level, reasons };
 }
 
-function routeContract(contract, { policy }) {
+// renewedWindows: 계약을 갱신한다고 가정한 전망의 하회 구간(assumptions 와 함께 넘기면 R4 를 본다)
+function routeContract(contract, { policy, renewedWindows = null, assumptions = null }) {
   const fee = (contract.terms && contract.terms.fixedFeeKrw) || CONTRACT_FACTS.fixedFeeKrw;
-  if (fee > policy.contractLimit) {
-    return { level: 2, reasons: [{ rule: 'R3', text: `연 고정 피 ${won(fee)} > ${won(policy.contractLimit)} → CEO/이사회 (미통보 자동 갱신도 체결)` }] };
+  const r = fee > policy.contractLimit
+    ? { level: 2, reasons: [{ rule: 'R3', text: `연 고정 피 ${won(fee)} > ${won(policy.contractLimit)} → CEO/이사회 (미통보 자동 갱신도 체결)` }] }
+    : { level: 1, reasons: [{ rule: 'R3', text: `연 고정 피 ${won(fee)} ≤ ${won(policy.contractLimit)} → Masil 대표` }] };
+  if (!renewedWindows || !assumptions) return r;
+  // R4: 갱신 시 고정 피 유출일(다음 영업일)이 하회 구간 안이면 금액·종류 불문 그룹 CEO/이사회(평시 전결에 우선)
+  for (const o of contractOutflows({ ...contract, status: 'renewed' }, assumptions)) {
+    const day = dates.nextBusinessDay(o.date);
+    const w = inWindow(renewedWindows, day);
+    if (!w) continue;
+    r.level = 2;
+    r.reasons.push({ rule: 'R4', text: `갱신 시 고정 피 유출 ${o.date}${day !== o.date ? `(유출 ${day})` : ''} ${won(o.amountKrw)} 이 하회 구간 ${w.start}~${w.end} 안 → 금액 불문 그룹 CEO/이사회` });
   }
-  return { level: 1, reasons: [{ rule: 'R3', text: `연 고정 피 ${won(fee)} ≤ ${won(policy.contractLimit)} → Masil 대표` }] };
+  return r;
 }
 
 const UNCERTAIN = new Set(['received', 'pending', 'notice_pending', 'negotiating', 'effect_unknown']);
@@ -116,6 +126,17 @@ function alternativeSets(input) {
 
 function routeAll(input) {
   const { cash, windows } = windowsFor(input, input.assumptions);
+  // '갱신 가정' 전망(계약 R4·R14) — 같은 가정·덮어쓰기 조합은 한 번만 계산(기안 대안 전망과 공유)
+  const renewedNow = isRenewed(input.contract);
+  const contractOpen = input.contract.status !== 'terminated'; // 해지 확정 뒤에는 갱신 가정을 보지 않는다
+  const renewedMemo = new Map();
+  const memoKey = (assumptions, overlays) => JSON.stringify([assumptions, overlays === input.overlays]);
+  const renewedWindows = (assumptions, overlays) => {
+    const k = memoKey(assumptions, overlays);
+    if (!renewedMemo.has(k)) renewedMemo.set(k, windowsFor(input, assumptions, 'renewed', overlays).windows);
+    return renewedMemo.get(k);
+  };
+  if (renewedNow) renewedMemo.set(memoKey(input.assumptions, input.overlays), windows);
   const items = {};
   // 묶음 통제 총액은 대안마다 같다 — 한 번만 계산(화면도 이 값을 쓴다)
   const bundleControl = {};
@@ -126,31 +147,41 @@ function routeAll(input) {
     const base = routePlan(plan, ctx(windows, plan));
     items[id] = { base, effective: { level: base.level, reasons: [...base.reasons] }, dependsOn: [], alternatives: [] };
   }
-  const contractBase = routeContract(input.contract, { policy: input.policy });
-  items[CONTRACT_ID] = { base: contractBase, effective: contractBase, dependsOn: [], alternatives: [] };
+  const contractCtx = (assumptions, overlays, policy) => (contractOpen
+    ? { policy, assumptions, renewedWindows: renewedWindows(assumptions, overlays) }
+    : { policy });
+  const contractBase = routeContract(input.contract, contractCtx(input.assumptions, input.overlays, input.policy));
+  items[CONTRACT_ID] = { base: contractBase, effective: { level: contractBase.level, reasons: [...contractBase.reasons] }, dependsOn: [], alternatives: [] };
 
   const alts = [];
   // 가정 수가 적은 조합부터 본다. 더 작은 조합이 이미 같은 결과를 내면 큰 조합은 중복이라 기록하지 않는다
   // (그 건과 무관한 가정이 '가정 의존'으로 붙거나, 무관한 가정 변경으로 판정 버전이 바뀌지 않게).
   const sets = alternativeSets(input).sort((x, y) => x.keys.length - y.keys.length);
+  const note = (it, set, keys, r) => {
+    if (r.level === it.base.level) return;
+    // 같은 결과를 내는 더 작은 조합(조건 = 가정+값)이 이미 있으면 중복. 값이 다르면 별개 의존이다.
+    if (it.alternatives.some((a) => a.level === r.level && a.conds.every((x) => set.conds.includes(x)))) return;
+    it.alternatives.push({ key: keys.join('+'), keys, conds: set.conds, value: set.label, level: r.level });
+    for (const k of keys) if (!it.dependsOn.includes(k)) it.dependsOn.push(k);
+    if (r.level > it.effective.level) {
+      it.effective = {
+        level: r.level,
+        reasons: [...it.base.reasons, { rule: 'R14', text: `'${set.label}' 이면 ${AUTH_LABEL[r.level]} 대상 → 확인 전까지 높은 쪽으로 상신` }],
+      };
+    }
+  };
   for (const set of sets) {
-    const alt = windowsFor(input, set.assumptions, set.contractOverride, set.overlays);
-    alts.push({ key: set.keys.join('+'), value: set.label, windows: alt.windows });
+    const altWindows = renewedNow || set.contractOverride === 'renewed'
+      ? renewedWindows(set.assumptions, set.overlays)
+      : windowsFor(input, set.assumptions, set.contractOverride, set.overlays).windows;
+    alts.push({ key: set.keys.join('+'), value: set.label, windows: altWindows });
     for (const [id, plan] of Object.entries(input.plans)) {
-      const r = routePlan(plan, ctx(alt.windows, plan, set.policy || input.policy));
-      const it = items[id];
-      if (r.level !== it.base.level) {
-        // 같은 결과를 내는 더 작은 조합(조건 = 가정+값)이 이미 있으면 중복. 값이 다르면 별개 의존이다.
-        if (it.alternatives.some((a) => a.level === r.level && a.conds.every((x) => set.conds.includes(x)))) continue;
-        it.alternatives.push({ key: set.keys.join('+'), keys: set.keys, conds: set.conds, value: set.label, level: r.level });
-        for (const k of set.keys) if (!it.dependsOn.includes(k)) it.dependsOn.push(k);
-        if (r.level > it.effective.level) {
-          it.effective = {
-            level: r.level,
-            reasons: [...it.base.reasons, { rule: 'R14', text: `'${set.label}' 이면 ${AUTH_LABEL[r.level]} 대상 → 확인 전까지 높은 쪽으로 상신` }],
-          };
-        }
-      }
+      note(items[id], set, set.keys, routePlan(plan, ctx(altWindows, plan, set.policy || input.policy)));
+    }
+    // 계약은 항상 '갱신한다면'으로 본다 — 계약 결과(contractOutcome)는 의존 키에서 뺀다
+    const keys = set.keys.filter((k) => k !== 'contractOutcome');
+    if (contractOpen && keys.length) {
+      note(items[CONTRACT_ID], set, keys, routeContract(input.contract, contractCtx(set.assumptions, set.overlays, set.policy || input.policy)));
     }
   }
   return { items, windows, cash, alternatives: alts, bundleControl };
