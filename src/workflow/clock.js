@@ -5,29 +5,39 @@ const contractFlow = require('./contract');
 
 const FINAL = new Set(['confirmed', 'auto_confirmed', 'rejected']);
 
+// 현재 조건(termsRev)을 승인한 결재 중 가장 높은 권한(-1 이면 없음). 보류·거절은 승인이 아니다(R12).
+function currentTop(plan) {
+  let top = -1;
+  for (const a of plan.approvals) {
+    if ((a.decision === 'approve' || a.decision === 'conditional') && (a.termsRev || 0) === plan.termsRev && a.level > top) top = a.level;
+  }
+  return top;
+}
+
 function onDayPlans(state, day) {
   const windows = state.route ? state.route.windows : [];
-  for (const plan of Object.values(state.plans)) {
+  for (const [id, plan] of Object.entries(state.plans)) {
     if (FINAL.has(plan.status)) continue;
-    const approvedOk = (plan.status === 'approved' || (plan.status === 'conditional' && plan.agreement && plan.agreement.accepted)) && !plan.flags.frozen;
-
-    // 확정기한 다음 날: 결정대로 확정, 미결정·미합의는 자동확정(철회 불가)
-    if (day > plan.contract_deadline) {
-      if (approvedOk && plan.status === 'approved') {
-        plan.status = 'confirmed';
-      } else if (approvedOk) {
-        plan.status = 'confirmed';
-        plan.confirmedWith = plan.conditions;
-      } else if (plan.status === 'conditional') {
-        plan.status = 'auto_confirmed';
-        plan.flags.autoOriginal = true; // 상대 합의 없이 기한 도래 → 원안대로
-      } else {
-        plan.status = 'auto_confirmed';
-        plan.flags.unauthorized = true; // 필요한 권한을 거치지 않은 확정
-        if (inWindow(windows, dates.nextBusinessDay(plan.settlement_date))) plan.flags.violation = true; // 하회 구간 무승인 약정
-      }
-      plan.log.push({ kind: 'deadline', at: day, result: plan.status });
+    // 확정기한 다음 날: 결정대로 확정, 그 밖은 자동확정(철회 불가)
+    if (day <= plan.contract_deadline) continue;
+    const need = state.judgments[id] ? state.judgments[id].effective.level : 0;
+    // 현재 조건을 필요 권한 이상이 승인했고 동결이 아니어야 '권한을 거친 확정'
+    const authorized = currentTop(plan) >= need && !plan.flags.frozen;
+    const accepted = plan.status === 'conditional' && plan.agreement && plan.agreement.accepted;
+    if (plan.status === 'approved' && authorized) {
+      plan.status = 'confirmed';
+    } else if (accepted && authorized) {
+      plan.status = 'confirmed';
+      plan.confirmedWith = plan.conditions;
+    } else {
+      if (accepted) plan.confirmedWith = plan.conditions; // 상대가 수락한 조건대로 집행
+      else if (plan.status === 'conditional') plan.flags.autoOriginal = true; // 상대 합의 없이 기한 도래 → 원안대로
+      plan.status = 'auto_confirmed';
+      plan.flags.unauthorized = true; // 필요한 권한을 거치지 않은 확정(원안을 누구도 그대로 승인하지 않음 포함)
+      if (inWindow(windows, dates.nextBusinessDay(plan.settlement_date))) plan.flags.violation = true; // 하회 구간 무승인 약정
     }
+    plan.committed = { termsRev: plan.termsRev, requested_budget_krw: plan.requested_budget_krw, settlement_date: plan.settlement_date, at: day };
+    plan.log.push({ kind: 'deadline', at: day, result: plan.status });
   }
 }
 
@@ -40,4 +50,4 @@ function advanceClock(state, to, recompute) {
   }
 }
 
-module.exports = { advanceClock };
+module.exports = { advanceClock, currentTop };

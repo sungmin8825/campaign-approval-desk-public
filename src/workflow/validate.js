@@ -1,6 +1,6 @@
 // 사건 검증 — 스키마·대상 존재·권한(R12)·판정 버전. 통과하지 못한 사건은 기록하지 않는다.
 const dates = require('../data/dates');
-const { AUTH, ROLES, ALTERNATIVES, DEFAULT_POLICY, HORIZON } = require('../engine/policy');
+const { AUTH, AUTH_LABEL, ROLES, ALTERNATIVES, DEFAULT_POLICY, HORIZON } = require('../engine/policy');
 const { CONTRACT_ID } = require('./contract');
 
 const TYPES = new Set([
@@ -21,6 +21,9 @@ const isObj = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
 const optStr = (v) => v === undefined || v === null || typeof v === 'string';
 const filled = (v) => typeof v === 'string' && v.trim() !== '';
 const INTERNAL = new Set(['ai.memo', 'ai.parse']);
+// 금액·집행일 중 하나라도 현재 값과 다른가(같은 값 정정·무변경 재상신 거부)
+const termsChanged = (plan, v) => (v.settlement_date !== undefined && v.settlement_date !== plan.settlement_date)
+  || (v.requested_budget_krw !== undefined && v.requested_budget_krw !== plan.requested_budget_krw);
 
 function validateDecision(state, e) {
   const p = e.payload;
@@ -44,10 +47,18 @@ function validateDecision(state, e) {
     return ok;
   }
   const plan = state.plans[p.itemId];
-  const reopen = ['approved', 'conditional', 'confirmed', 'auto_confirmed'].includes(plan.status) && plan.flags.elevate;
+  const f = plan.flags;
+  const settled = ['confirmed', 'auto_confirmed'].includes(plan.status);
+  // 재결재: 권한상향·승인 뒤 조건 변경(현재 조건 미승인)·확정 건 보류 동결일 때만
+  const reopen = (['approved', 'conditional'].includes(plan.status) || settled) && (f.elevate || f.amended || (settled && f.heldFrozen));
   if (!['pending', 'hold'].includes(plan.status) && !reopen) return fail(409, `이 기안은 이미 '${plan.status}' 상태예요.`);
-  if (reopen && ['confirmed', 'auto_confirmed'].includes(plan.status) && !['approve', 'hold'].includes(p.decision)) {
+  if (reopen && settled && !['approve', 'hold'].includes(p.decision)) {
     return fail(409, '이미 확정된 건(철회 불가)이라 상위 추가 승인 또는 보류(집행 동결 유지)만 할 수 있어요.');
+  }
+  if (reopen && settled && f.heldFrozen && p.decision === 'approve') {
+    // 보류로 동결한 확정 건은 그 보류권자 이상만 풀 수 있다
+    const hold = [...plan.approvals].reverse().find((a) => a.decision === 'hold');
+    if (hold && AUTH[e.actor] < hold.level) return fail(403, `보류한 결재권자(${AUTH_LABEL[hold.level]}) 이상만 동결을 풀 수 있어요.`);
   }
   if (p.decision === 'conditional' && !filled(p.conditions)) return fail(422, '조건부 승인에는 조건이 필요해요.');
   return ok;
@@ -73,16 +84,24 @@ function validateEvent(state, e) {
       if (p.settlement_date === undefined && p.requested_budget_krw === undefined) return fail(422, '바꿀 값이 없어요.');
       if (p.settlement_date !== undefined && !isDate(p.settlement_date)) return fail(422, '날짜 형식은 YYYY-MM-DD 예요.');
       if (p.requested_budget_krw !== undefined && !isPosInt(p.requested_budget_krw)) return fail(422, '금액은 양의 정수(원)예요.');
+      if (!termsChanged(state.plans[p.planId], p)) return fail(422, '바뀐 값이 없어요.');
       return ok;
     }
     case 'bundle.resubmitted': {
+      // R15: 낮추려면 변경안을 새 묶음으로 — 상신 주체(마케팅팀)만, 금액이나 집행일을 바꾼 건만
+      if (e.actor !== 'marketing') return fail(403, '재상신은 상신 부서(마케팅팀)만 할 수 있어요.');
       if (!Array.isArray(p.items) || p.items.length === 0) return fail(422, '재상신할 기안이 없어요.');
+      const seen = new Set();
       for (const it of p.items) {
         if (!isObj(it)) return fail(422, '재상신 항목 형식이 틀렸어요.');
         if (!has(state.plans, it.planId)) return fail(422, `없는 기안: ${it.planId}`);
+        if (seen.has(it.planId)) return fail(422, `${it.planId} 가 두 번 들어 있어요.`);
+        seen.add(it.planId);
         const plan = state.plans[it.planId];
         if (!['pending', 'hold', 'rejected'].includes(plan.status)) return fail(409, `${it.planId} 는 '${plan.status}' 라 재상신할 수 없어요.`);
         if (it.requested_budget_krw !== undefined && !isPosInt(it.requested_budget_krw)) return fail(422, '금액은 양의 정수(원)예요.');
+        if (it.settlement_date !== undefined && !isDate(it.settlement_date)) return fail(422, '날짜 형식은 YYYY-MM-DD 예요.');
+        if (!termsChanged(plan, it)) return fail(422, `변경 없는 재상신은 할 수 없어요 — 금액이나 집행일을 바꾼 변경안만 새 묶음으로 올려요(${it.planId}).`);
       }
       return ok;
     }

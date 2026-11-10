@@ -1,7 +1,11 @@
 // 후속 작업·정보 공백·경고 — 상태에서 파생(결정적 id → 재생해도 중복 생성 없음). 설계 §9.1·§9.3.
 const dates = require('../data/dates');
-const { ASSUMPTION_INFO } = require('../engine/policy');
+const { ASSUMPTION_INFO, AUTH_LABEL, HORIZON } = require('../engine/policy');
+const { inWindow } = require('../engine/windows');
 const { CONTRACT_ID, CONTRACT_FACTS } = require('./contract');
+
+const LEVEL_ROLE = ['marketing', 'masil_ceo', 'group_ceo'];
+const beyondHorizon = (p) => dates.nextBusinessDay(p.settlement_date) > HORIZON.end;
 
 const GAPS = [
   { id: 'feeSchedule', title: '전속계약 고정 피 지급 방식·일정', owner: 'contract_mgr', blocks: '계약 결정의 현금 영향, 9월 집행 기안 승인권자', fallback: '[가정] 월할 후지급, 갱신 시 R14' },
@@ -58,6 +62,13 @@ function deriveTasks(state) {
     if (p.flags.elevate) {
       add({ id: `elevation:${id}`, kind: 'elevation', title: `${id} 권한 상향 — 상위 결재 필요(집행 동결)`, owner: 'group_ceo', itemId: id, due: p.settlement_date });
     }
+    if (p.flags.amended) {
+      const need = state.judgments[id].effective.level;
+      add({ id: `reapproval:${id}`, kind: 'reapproval', title: `${id} 승인·확정 뒤 금액·집행일 변경 — ${AUTH_LABEL[need]} 재승인 필요(집행 동결)`, owner: LEVEL_ROLE[need], itemId: id, due: p.settlement_date });
+    }
+    if (p.status !== 'rejected' && beyondHorizon(p)) {
+      add({ id: `forecast_extend:${id}`, kind: 'forecast_extend', title: `전망 기간 연장 — ${id} 집행일 ${p.settlement_date} 하회 여부 확인(전망 ~9/30)`, owner: 'finance', itemId: id, due: p.contract_deadline });
+    }
   }
 
   const c = state.contract;
@@ -98,6 +109,22 @@ function deriveTasks(state) {
     .map((t) => ({ ...t, status: statusOf(state, t) }));
 }
 
+// 이 건 유출일을 덮는 하회 구간: 기본 구간, 없으면 R14 로 그룹 CEO 가 된 대안 구간
+function r6Window(state, id, p) {
+  const outflow = dates.nextBusinessDay(p.settlement_date);
+  const base = inWindow(state.route.windows, outflow);
+  if (base) return base;
+  const j = state.judgments[id];
+  if (j.effective.level !== 2) return null;
+  for (const a of j.alternatives) {
+    if (a.level !== 2) continue;
+    const alt = state.route.alternatives.find((x) => x.key === a.key && x.value === a.value);
+    const w = alt && inWindow(alt.windows, outflow);
+    if (w) return w;
+  }
+  return null;
+}
+
 function deriveWarnings(state) {
   const w = [];
   for (const [id, p] of Object.entries(state.plans)) {
@@ -107,9 +134,18 @@ function deriveWarnings(state) {
     if (['pending', 'hold'].includes(p.status) && state.bizDate >= dates.addDays(p.contract_deadline, -3) && state.bizDate <= p.contract_deadline) {
       w.push({ kind: 'deadline', itemId: id, text: `${id} 확정기한 ${p.contract_deadline} — 미결정 시 권한 미경유 자동확정` });
     }
+    // R6: 확정기한이 하회 구간보다 먼저 오면 기한 전 그룹 CEO 결재가 끝나야 한다
+    const r6 = ['pending', 'hold'].includes(p.status) && state.bizDate <= p.contract_deadline ? r6Window(state, id, p) : null;
+    if (r6 && p.contract_deadline < r6.start) {
+      w.push({ kind: 'r6_deadline', itemId: id, text: `${id} 집행일 ${p.settlement_date} 이 하회 구간 ${r6.start}~${r6.end} 안 — 확정기한 ${p.contract_deadline} 이 구간보다 먼저 와서 기한 전 그룹 CEO 결재 필수(R6)` });
+    }
+    if (p.status !== 'rejected' && beyondHorizon(p)) {
+      w.push({ kind: 'cash_unknown', itemId: id, text: `${id} 집행일 ${p.settlement_date} 이 전망 기간(~9/30) 밖 — 하회 여부 미확인, 확인 전 그룹 CEO 상신` });
+    }
     if (p.flags.blocked) w.push({ kind: 'blocked', itemId: id, text: `${id} 집행일 ${p.settlement_date} 까지 승인 없음 — 집행차단` });
     if (p.flags.violation) w.push({ kind: 'violation', itemId: id, text: `${id} 하회 구간 무승인 자동확정 — 통제위반` });
     if (p.flags.elevate) w.push({ kind: 'elevate', itemId: id, text: `${id} 권한 상향 필요 — 집행 동결` });
+    if (p.flags.amended) w.push({ kind: 'amended', itemId: id, text: `${id} 승인·확정 뒤 금액·집행일 변경 — 현재 조건 재승인 필요(집행 동결)` });
   }
   const c = state.contract;
   if (['received', 'pending', 'notice_pending'].includes(c.status) && state.bizDate <= CONTRACT_FACTS.noticeDeadline) {

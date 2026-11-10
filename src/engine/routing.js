@@ -2,7 +2,7 @@
 const dates = require('../data/dates');
 const { simulateCash } = require('./cash');
 const { findWindows, inWindow } = require('./windows');
-const { AUTH_LABEL, ALTERNATIVES } = require('./policy');
+const { AUTH_LABEL, ALTERNATIVES, HORIZON } = require('./policy');
 const { CONTRACT_ID, CONTRACT_FACTS, isRenewed, contractOutflows } = require('../workflow/contract');
 
 const won = (n) => `${Math.round(n).toLocaleString('ko-KR')}원`;
@@ -21,11 +21,20 @@ function routePlan(plan, { windows, bundleTotal, policy }) {
   if (level === 0) reasons.push({ rule: 'R1', text: `건별 ${won(plan.requested_budget_krw)} ≤ ${won(policy.campaignItemLimit)} → 마케팅팀 전결` });
   // 주말 집행일은 다음 영업일에 현금이 나간다(현금 엔진과 같은 보정).
   const outflowDay = dates.nextBusinessDay(plan.settlement_date);
+  const shifted = outflowDay !== plan.settlement_date ? `(유출 ${outflowDay})` : '';
   const w = inWindow(windows, outflowDay);
   if (w) {
     level = 2;
-    const shifted = outflowDay !== plan.settlement_date ? `(유출 ${outflowDay})` : '';
     reasons.push({ rule: 'R4', text: `집행일 ${plan.settlement_date}${shifted} 이 하회 구간 ${w.start}~${w.end} 안 → 금액 불문 그룹 CEO(평시 전결 무효)` });
+  } else if (outflowDay > HORIZON.end) {
+    // 전망이 없는 날은 '하회 없음'이 아니라 '미확인' — 확인 전까지 높은 쪽으로
+    level = 2;
+    reasons.push({ rule: 'R4', text: `집행일 ${plan.settlement_date}${shifted} 이 전망 기간(~9/30) 밖 — 하회 여부를 확인할 수 없어 확인 전 그룹 CEO(보수 상신)` });
+  }
+  // 재상신으로 되살린 거절 건은 직전 거절권자 이상만 다시 결재(R15)
+  if (plan.reviewFloor > 0) {
+    level = Math.max(level, plan.reviewFloor);
+    reasons.push({ rule: 'R15', text: `재심 — 직전 거절권자(${AUTH_LABEL[plan.reviewFloor]}) 이상만 재결재` });
   }
   return { level, reasons };
 }
@@ -48,10 +57,19 @@ function windowsFor(input, assumptions, contractOverride, baseOverlays = input.o
   return { cash, windows: findWindows(cash.days, cash.covenantMin) };
 }
 
-// R15: 통제 총액 = 상신 총액(부분 부결로 줄지 않음)과 현재 묶음 금액 합 중 큰 값(증액은 반영)
-function bundleControlTotal(bundle, plans) {
+// R15: 통제 총액 = 상신 총액(부분 부결로 줄지 않음)과 현재 묶음 금액 합 중 큰 값(증액은 반영).
+// 원안에서 옮겨 온 파생 묶음은 같은 원안 계보 전체에서 거절되지 않은 기안의 현재 금액 합과 비교한다 —
+// 이름만 바꾼 분리(단건·두 단계)로는 내려가지 않고, 원안에서 실제로 거절해 줄인 만큼만 내려간다.
+function bundleControlTotal(bundle, plans, bundles = {}) {
   const current = bundle.planIds.reduce((sum, id) => sum + (plans[id] ? plans[id].requested_budget_krw : 0), 0);
-  return Math.max(bundle.total, current);
+  if (!bundle.root || bundle.root === bundle.id) return Math.max(bundle.total, current);
+  const root = bundle.root;
+  let lineage = 0;
+  for (const p of Object.values(plans)) {
+    const b = bundles[p.bundleId];
+    if (p.status !== 'rejected' && b && (b.root || b.id || p.bundleId) === root) lineage += p.requested_budget_krw;
+  }
+  return Math.max(bundle.total, lineage);
 }
 
 // 판정에 영향을 주는 미확정 요소(차원)를 모두 조합해 본다 — 하나씩만 바꾸면 조합에서 생기는 하회를 놓친다.
@@ -99,7 +117,10 @@ function alternativeSets(input) {
 function routeAll(input) {
   const { cash, windows } = windowsFor(input, input.assumptions);
   const items = {};
-  const ctx = (ws, plan, policy = input.policy) => ({ windows: ws, bundleTotal: bundleControlTotal(input.bundles[plan.bundleId], input.plans), policy });
+  // 묶음 통제 총액은 대안마다 같다 — 한 번만 계산(화면도 이 값을 쓴다)
+  const bundleControl = {};
+  for (const [bid, b] of Object.entries(input.bundles)) bundleControl[bid] = bundleControlTotal({ id: bid, ...b }, input.plans, input.bundles);
+  const ctx = (ws, plan, policy = input.policy) => ({ windows: ws, bundleTotal: bundleControl[plan.bundleId], policy });
 
   for (const [id, plan] of Object.entries(input.plans)) {
     const base = routePlan(plan, ctx(windows, plan));
@@ -132,7 +153,7 @@ function routeAll(input) {
       }
     }
   }
-  return { items, windows, cash, alternatives: alts };
+  return { items, windows, cash, alternatives: alts, bundleControl };
 }
 
 module.exports = { routePlan, routeContract, routeAll, bundleControlTotal };
