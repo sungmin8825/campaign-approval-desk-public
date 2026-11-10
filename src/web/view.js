@@ -12,7 +12,9 @@ function decidable(state, id) {
   if (id === CONTRACT_ID) return CONTRACT_OPEN.has(state.contract.status);
   const p = state.plans[id];
   if (!p) return false;
-  return OPEN.has(p.status) || Boolean(p.flags.elevate || p.flags.amended);
+  // 확정 건을 상위자가 보류해 동결했으면(heldFrozen) 권한이 내려와도 그 상위자의 승인으로만 풀 수 있다(validate 와 같은 기준).
+  const settled = p.status === 'confirmed' || p.status === 'auto_confirmed';
+  return OPEN.has(p.status) || Boolean(p.flags.elevate || p.flags.amended || (settled && p.flags.heldFrozen));
 }
 
 function judgmentView(j) {
@@ -66,6 +68,9 @@ function view(state, meta = {}) {
       operatingDeadline: p.settlement_date < p.contract_deadline ? p.settlement_date : p.contract_deadline,
       corrected: p.settlement_date !== p.original.settlement_date || p.requested_budget_krw !== p.original.requested_budget_krw,
       original: p.original,
+      termsRev: p.termsRev || 0,
+      committed: p.committed || null,
+      reviewFloor: p.reviewFloor == null ? null : p.reviewFloor,
       bundleId: p.bundleId,
       status: p.status,
       // 낡음(재판정 필요)은 결재대기·보류 건에만 의미가 있다 — 확정·거절 건에는 표시하지 않는다(사본, 상태 원본은 그대로)

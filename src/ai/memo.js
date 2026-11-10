@@ -97,6 +97,8 @@ function buildFacts(state, itemId) {
   const outflowDay = dates.nextBusinessDay(p.settlement_date);
   const win = inWindow(state.route.windows, outflowDay);
   const shifted = outflowDay !== p.settlement_date ? `(유출 ${outflowDay})` : '';
+  // R15: 쪼갠 묶음도 원안 계보 합계로 판정한다 — 메모도 엔진의 통제 총액을 쓴다.
+  const bundleControl = (state.route.bundleControl && state.route.bundleControl[p.bundleId]) || state.bundles[p.bundleId].total;
   return [
     ...common,
     fact('amount', '요청액', p.requested_budget_krw, won(p.requested_budget_krw), 'mkt_budget_plan_ms'),
@@ -104,7 +106,7 @@ function buildFacts(state, itemId) {
     fact('settlement', '집행일(현금 유출)', null, p.settlement_date, 'mkt_budget_plan_ms'),
     fact('deadline', '확정기한', null, p.contract_deadline, 'mkt_budget_plan_ms'),
     fact('inWindow', '집행일 하회 구간 여부', Boolean(win), `${win ? '구간 안' : '구간 밖'}${shifted}`, '계산(유출일 = 다음 영업일)'),
-    fact('bundleTotal', '기안 묶음 총액', state.bundles[p.bundleId].total, won(state.bundles[p.bundleId].total), '회의록·R15'),
+    fact('bundleTotal', '기안 묶음 통제 총액', bundleControl, won(bundleControl), '회의록·R15(원안 계보 합계)'),
     fact('status', '상태', null, PLAN_STATUS[p.status] || p.status, '시스템'),
     fact('influencer', '인플루언서', null, state.perf.byInfluencer[infId].name, 'm_influencer_ms'),
     ...perfFacts(state, infId),

@@ -652,7 +652,7 @@
     if (r) {
       const p = r.parse || {};
       if (!p.ok) {
-        out += `<p class="b bad">해석 실패: ${esc(r.error || p.error || '')}</p>`;
+        out += `<p class="b bad">해석 실패: ${esc(p.message || r.error || p.error || '')}</p>`;
       } else {
         const ev = p.event;
         out += `<div class="memo" style="white-space:normal"><b>${esc(ev.type)}</b> · ${esc(ROLE_LABEL[ev.actor] || ev.actor)}<div>${esc(p.explanation)}</div>${ev.type === 'policy.changed' ? `<div>이사회 결의: <b>${ev.payload && ev.payload.resolved ? '예(기준 정책)' : '아니오(시나리오)'}</b></div>` : ''}<pre class="mono" style="white-space:pre-wrap;margin:6px 0">${esc(JSON.stringify(ev.payload, null, 1))}</pre></div>`;
