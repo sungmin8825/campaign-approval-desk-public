@@ -316,19 +316,20 @@ test('U3 GPT-R03 미리보기에 이 입력으로 닫히는 미확정 시나리�
   assert.equal(s.scenarioOverlays.length, 1);
 });
 
-test('U3 GPT-R03 화면: 확실성 \'확정\'이면 \'이 확정 입력이 해소하는 미확정 정보\' 체크 목록 — 고른 seq 를 change.resolves 로(미리보기·반영 모두)', async () => {
+// K1(rulings4): 체크 목록·resolves 는 사건 seq 가 아니라 항목 sid('<seq>.<항목 순번>')
+test('U3 GPT-R03 화면: 확실성 \'확정\'이면 \'이 확정 입력이 해소하는 미확정 정보\' 체크 목록 — 고른 항목 sid 를 change.resolves 로(미리보기·반영 모두)', async () => {
   const { s, events } = run([OUT('2026-09-09', 4000000000, 'unconfirmed', '소송 합의금 예상'), TC(90, 120, 'unconfirmed')]);
   const st = viewOf(s);
-  const seqOut = events[0].seq;
-  const seqTc = events[1].seq;
-  const pvBody = { ok: true, preview: { ok: true, windowsBefore: [], windowsAfter: [], changed: [], rejected: [], newTasks: [], closedScenarios: [{ seq: 3, scenario: { seq: seqOut, label: '소송 합의금 예상' }, reason: '확정 입력으로 해소' }] } };
+  const sidOut = `${events[0].seq}.0`;
+  const sidTc = `${events[1].seq}.0`;
+  const pvBody = { ok: true, preview: { ok: true, windowsBefore: [], windowsAfter: [], changed: [], rejected: [], newTasks: [], closedScenarios: [{ seq: 3, sid: sidOut, scenario: { seq: events[0].seq, sid: sidOut, label: '소송 합의금 예상' }, reason: '확정 입력으로 해소' }] } };
   const ui = await bootClient({ state: st, role: 'finance', hash: '#/events', routes: { '/api/preview': () => ({ status: 200, body: pvBody }) } });
   const html = ui.html();
   assert.match(html, /이 확정 입력이 해소하는 미확정 정보/);
   const r = ui.reg();
-  assert.ok(r[`rfRes-${seqOut}`], '유출 시나리오 체크');
-  assert.ok(r[`rfRes-${seqTc}`], '결제조건 시나리오 체크');
-  assert.equal(r[`rfRes-${seqOut}`].type, 'checkbox');
+  assert.ok(r[`rfRes-${sidOut}`], '유출 시나리오 체크');
+  assert.ok(r[`rfRes-${sidTc}`], '결제조건 시나리오 체크');
+  assert.equal(r[`rfRes-${sidOut}`].type, 'checkbox');
   assert.match(html, /소송 합의금 예상/);
   // 확실성을 고르기 전에는 숨김, '확정'을 고르면 보인다
   assert.equal(r.rfResRow.hidden, true);
@@ -338,11 +339,11 @@ test('U3 GPT-R03 화면: 확실성 \'확정\'이면 \'이 확정 입력이 해�
   r.rfKind.value = 'outflow';
   r.rfDate.value = '2026-09-09';
   r.rfAmt.value = '4000000000';
-  r[`rfRes-${seqOut}`].checked = true;
+  r[`rfRes-${sidOut}`].checked = true;
   await ui.click({ evSend: 'reforecast' });
   const pv = ui.calls.find((c) => c.url === '/api/preview');
   assert.ok(pv, '미리보기 요청');
-  assert.deepEqual(pv.body.payload.changes[0].resolves, [seqOut]);
+  assert.deepEqual(pv.body.payload.changes[0].resolves, [sidOut]);
   const box = ui.reg().rfPreviewBox.innerHTML;
   assert.match(box, /해소/);
   assert.match(box, /소송 합의금 예상/);
@@ -350,12 +351,12 @@ test('U3 GPT-R03 화면: 확실성 \'확정\'이면 \'이 확정 입력이 해�
   const sent = ui.calls.find((c) => c.url === '/api/events');
   assert.ok(sent, '반영 요청');
   assert.equal(sent.body.type, 'finance.reforecast');
-  assert.deepEqual(sent.body.payload.changes[0].resolves, [seqOut]);
+  assert.deepEqual(sent.body.payload.changes[0].resolves, [sidOut]);
 });
 
 test('U3 GPT-R03 화면: 고르지 않거나 \'미확정\'이면 resolves 를 보내지 않는다(서버 자동 규칙), 열린 시나리오가 없으면 목록 없음', async () => {
   const { s, events } = run([OUT('2026-09-09', 4000000000, 'unconfirmed', '소송 합의금 예상')]);
-  const seq = events[0].seq;
+  const sid = `${events[0].seq}.0`;
   const pvBody = { ok: true, preview: { ok: true, windowsBefore: [], windowsAfter: [], changed: [], rejected: [], newTasks: [] } };
   for (const [cert, check] of [['confirmed', false], ['unconfirmed', true]]) {
     const ui = await bootClient({ state: viewOf(s), role: 'finance', hash: '#/events', routes: { '/api/preview': () => ({ status: 200, body: pvBody }) } });
@@ -364,7 +365,7 @@ test('U3 GPT-R03 화면: 고르지 않거나 \'미확정\'이면 resolves 를 �
     r.rfDate.value = '2026-09-09';
     r.rfAmt.value = '1';
     r.rfCert.value = cert;
-    r[`rfRes-${seq}`].checked = check;
+    r[`rfRes-${sid}`].checked = check;
     await ui.click({ evSend: 'reforecast' });
     const pv = ui.calls.find((c) => c.url === '/api/preview');
     assert.ok(pv, cert);
@@ -372,13 +373,13 @@ test('U3 GPT-R03 화면: 고르지 않거나 \'미확정\'이면 resolves 를 �
   }
   const empty = await bootClient({ state: viewOf(project(B, [])), role: 'finance', hash: '#/events' });
   assert.doesNotMatch(empty.html(), /이 확정 입력이 해소하는 미확정 정보/);
-  // 옛 응답(scenarioOverlays 없음)·seq 없는 시나리오는 목록에 넣지 않는다(지금 동작)
+  // 옛 응답(scenarioOverlays 없음)·항목 sid 없는 시나리오는 목록에 넣지 않는다(K1)
   const old = viewOf(s);
   delete old.cash.scenarioOverlays;
   const o1 = await bootClient({ state: old, role: 'finance', hash: '#/events' });
   assert.doesNotMatch(o1.html(), /이 확정 입력이 해소하는 미확정 정보/);
   const noSeq = viewOf(s);
-  noSeq.cash.scenarioOverlays = noSeq.cash.scenarioOverlays.map((x) => ({ ...x, seq: undefined }));
+  noSeq.cash.scenarioOverlays = noSeq.cash.scenarioOverlays.map((x) => ({ ...x, sid: undefined }));
   const o2 = await bootClient({ state: noSeq, role: 'finance', hash: '#/events' });
   assert.doesNotMatch(o2.html(), /이 확정 입력이 해소하는 미확정 정보/);
 });

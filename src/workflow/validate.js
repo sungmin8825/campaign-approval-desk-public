@@ -29,6 +29,8 @@ const MAX_CHANGES = 20;
 const MAX_FLOW_SUM = 10000000000000;
 const flowSum = (list) => list.reduce((s, o) => s + (o.kind === 'outflow' || o.kind === 'inflow' ? Math.abs(o.amountKrw) : 0), 0);
 const SOURCES = new Set(['finance', 'operating', 'group_support']);
+// 미확정 시나리오 항목 식별자 sid = '<사건 seq>.<항목 순번>'(K1)
+const SID = /^\d{1,9}\.\d{1,2}$/;
 const CORRECTABLE = new Set(['planId', 'settlement_date', 'requested_budget_krw', 'note']);
 // 결재 외 사건도 담당만(B4) — 아니면 403
 const ownerOnly = (e, owner, what) => (e.actor === owner ? null : fail(403, `${what} ${ROLE_LABEL[owner]}만 처리할 수 있어요.`));
@@ -55,12 +57,16 @@ function validateDecision(state, e) {
   const j = state.judgments[p.itemId];
   if (p.judgmentVersion !== j.version) return fail(409, `판정이 바뀌었어요(현재 버전 ${j.version}). 새 판정을 보고 다시 결정해 주세요.`);
   // 계약 조건변경(상대 수락 필요)·역제안 금액 그대로의 갱신은 그 고정 피로만 판단(아래) — 현재 판정을 바닥으로 쓰지 않는다(C4).
-  // 해지·보류·조건 없는 갱신, 합의 근거(역제안) 없는 금액의 갱신은 현재 판정 권한이 바닥 —
-  // 상대 합의 없이 낮은 금액 '갱신'으로 기록해 실제 자동 갱신(현재 조건)의 권한을 피하지 못하게(원본 '자동 갱신도 체결').
+  // 해지·보류·조건 없는(또는 현재 조건 그대로의) 갱신은 현재 판정 권한이 바닥(원본 '자동 갱신도 체결').
   const counterFee = isContract && state.contract.counter ? state.contract.counter.fixedFeeKrw : null;
+  const currentFee = isContract ? ((state.contract.terms && state.contract.terms.fixedFeeKrw) || CONTRACT_FACTS.fixedFeeKrw) : null;
   const byProposedFee = isContract && (p.decision === 'change'
     || (p.decision === 'renew' && isObj(p.terms) && counterFee != null && p.terms.fixedFeeKrw === counterFee));
-  if (!byProposedFee && AUTH[e.actor] < j.effective.level) return fail(403, `이 건은 더 높은 승인권자가 결재해야 해요.`);
+  // 상대 합의 없는 금액의 갱신(K2): 현재 조건도, 지금 유효한 상대 역제안도 아닌 고정 피 — 내부 권한은 상대 합의를 대신하지 못하므로
+  // 권한과 무관하게 아래에서 거부(409·422)한다. 그래서 판정 권한 바닥(403)으로 먼저 막지 않는다.
+  const unagreedRenew = isContract && p.decision === 'renew' && p.terms != null
+    && !(isObj(p.terms) && (p.terms.fixedFeeKrw === currentFee || (counterFee != null && p.terms.fixedFeeKrw === counterFee)));
+  if (!byProposedFee && !unagreedRenew && AUTH[e.actor] < j.effective.level) return fail(403, `이 건은 더 높은 승인권자가 결재해야 해요.`);
   if (isContract) {
     const c = state.contract;
     // 체결 뒤 권한상향(Q2)이면 상위 추인(갱신 승인, 체결 조건 그대로)만
@@ -74,6 +80,9 @@ function validateDecision(state, e) {
     if (p.decision === 'renew' && p.terms != null && !(isObj(p.terms) && isAmount(p.terms.fixedFeeKrw))) {
       return fail(422, `체결 고정 피: ${isObj(p.terms) ? amountMsg(p.terms.fixedFeeKrw) : '금액은 양의 정수(원)예요.'}`);
     }
+    // 갱신(체결)의 고정 피는 현재 조건이거나 지금 유효한 상대 역제안과 같을 때만 — 그 밖 금액은 조건변경 절차(통보·회신)로(K2).
+    // 권한 검사(requiredContractLevel)는 그 다음.
+    if (unagreedRenew) return fail(422, '상대 합의 없는 금액 변경은 조건변경 제안(통보·회신)으로 해 주세요.');
     if (p.decision === 'renew' || p.decision === 'change') {
       // 필요 권한은 그 결정이 체결·제안하려는 고정 피로 다시 계산(Q1·C4)
       const fee = p.terms != null ? p.terms.fixedFeeKrw : ((c.terms && c.terms.fixedFeeKrw) || CONTRACT_FACTS.fixedFeeKrw);
@@ -163,10 +172,11 @@ function validateEvent(state, e) {
         if (!['confirmed', 'unconfirmed'].includes(c.certainty)) return fail(422, '확실성(확정/미확정)을 골라 주세요.');
         if (c.source !== undefined && !SOURCES.has(c.source)) return fail(422, `출처는 ${[...SOURCES].join(', ')} 중 하나예요.`);
         if (c.resolves != null) {
-          // 이 확정 입력이 해소하는 미확정 시나리오(seq) — 선택, 반영되는 확정 항목에만(C3)
-          if (!Array.isArray(c.resolves) || !c.resolves.every(Number.isInteger)) return fail(422, '해소할 미확정 정보(resolves)는 시나리오 번호 목록이에요.');
+          // 이 확정 입력이 해소하는 미확정 시나리오 항목(sid '<seq>.<순번>') — 선택, 반영되는 확정 항목에만(C3·K1).
+          // 사건 seq(숫자)는 받지 않는다 — 같은 사건의 다른 항목까지 닫지 않게.
+          if (!Array.isArray(c.resolves) || !c.resolves.every((q) => typeof q === 'string' && SID.test(q))) return fail(422, '해소할 미확정 정보(resolves)는 시나리오 항목 번호(예: 3.0) 목록이에요.');
           if (c.certainty !== 'confirmed' || (c.kind === 'inflow' && c.source === 'group_support')) return fail(422, '해소할 미확정 정보는 반영되는 확정 항목에만 지정할 수 있어요.');
-          const missing = c.resolves.filter((q) => !state.scenarioOverlays.some((o) => o.seq === q));
+          const missing = c.resolves.filter((q) => !state.scenarioOverlays.some((o) => o.sid === q));
           if (missing.length) return fail(422, `열려 있는 미확정 시나리오가 아니에요: ${missing.join(', ')}`);
         }
         if (c.kind === 'ar_shift') {

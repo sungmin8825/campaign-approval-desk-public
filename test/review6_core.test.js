@@ -145,28 +145,32 @@ test('C3 GPT-R03 같은 날 다른 금액 확정 유출은 미확정 소송 합�
   }
 });
 
-test('C3 확정 항목의 resolves(시나리오 seq)로 명시 해소 — 없는 seq·형식 오류·미확정 항목은 422', () => {
+// K1(rulings4): resolves 는 사건 seq 가 아니라 항목 sid('<seq>.<항목 순번>') — seq 숫자는 형식 오류 422
+test('C3 확정 항목의 resolves(시나리오 항목 sid)로 명시 해소 — 없는 sid·사건 seq 숫자·형식 오류·미확정 항목은 422', () => {
   const base = [G('overdue', 'exclude'), G('feeSchedule', 'monthly_after'), RF(O('2026-09-09', 4e9, 'unconfirmed', '소송 합의금 예상'))];
   const s0 = run(base);
   const seq = s0.scenarioOverlays[0].seq;
   assert.equal(seq, 3);
+  const sid = s0.scenarioOverlays[0].sid;
+  assert.equal(sid, '3.0');
   // 금액·날짜가 달라도 명시하면 그 시나리오를 닫는다(합의금이 9/10 35억으로 확정)
-  const s = run([...base, RF({ ...O('2026-09-10', 3.5e9, 'confirmed', '소송 합의금 확정'), resolves: [seq] })]);
+  const s = run([...base, RF({ ...O('2026-09-10', 3.5e9, 'confirmed', '소송 합의금 확정'), resolves: [sid] })]);
   assert.equal(s.scenarioOverlays.length, 0);
   assert.equal(s.closedScenarios.length, 1);
   assert.equal(s.closedScenarios[0].scenario.seq, seq);
+  assert.equal(s.closedScenarios[0].scenario.sid, sid);
   assert.equal(s.closedScenarios[0].seq, 4);
   assert.match(s.closedScenarios[0].reason, /명시/);
   // resolves 가 있으면 자동 규칙은 쓰지 않는다(같은 항목 판단은 입력자 몫)
-  const two = run([...base, RF(O('2026-09-11', 1e9, 'unconfirmed', '별건')), RF({ ...O('2026-09-11', 1e9, 'confirmed'), resolves: [seq] })]);
+  const two = run([...base, RF(O('2026-09-11', 1e9, 'unconfirmed', '별건')), RF({ ...O('2026-09-11', 1e9, 'confirmed'), resolves: [sid] })]);
   assert.deepEqual(two.scenarioOverlays.map((o) => o.date), ['2026-09-11']);
-  for (const bad of [[999], 'x', [seq, 'a'], {}]) {
+  for (const bad of [[999], ['999.0'], [seq], 'x', [sid, 'a'], {}]) {
     assert.equal(check(s0, RF({ ...O('2026-09-10', 1), resolves: bad })).code, 422, JSON.stringify(bad));
   }
-  assert.match(check(s0, RF({ ...O('2026-09-10', 1), resolves: [999] })).message, /999/);
-  assert.equal(check(s0, RF({ ...O('2026-09-10', 1, 'unconfirmed'), resolves: [seq] })).code, 422);
-  // 이미 닫힌 시나리오 seq 도 422
-  assert.equal(check(s, RF({ ...O('2026-09-12', 1), resolves: [seq] })).code, 422);
+  assert.match(check(s0, RF({ ...O('2026-09-10', 1), resolves: ['999.0'] })).message, /999\.0/);
+  assert.equal(check(s0, RF({ ...O('2026-09-10', 1, 'unconfirmed'), resolves: [sid] })).code, 422);
+  // 이미 닫힌 시나리오 sid 도 422
+  assert.equal(check(s, RF({ ...O('2026-09-12', 1), resolves: [sid] })).code, 422);
 });
 
 test('C3 자동 해소: 유출은 종류·날짜·금액이 모두 같을 때만, 결제조건은 채널·일수가 같을 때', () => {
@@ -185,8 +189,10 @@ test('C4 GPT-R04 월할·연체 제외 확인 뒤 9억 조건변경 제안은 Ma
   assert.equal(lv(s, CT), 2);
   assert.equal(requiredContractLevel(s, 900000000), 1);
   assert.deepEqual(check(s, D(CT, 'change', 'masil_ceo', { terms: { fixedFeeKrw: 900000000 }, conditions: '성과 피 확인 조건' })), { ok: true });
-  // 합의 근거(역제안) 없는 낮은 금액 '갱신'은 현재 판정이 바닥 — 실제로는 28억 자동 갱신이라 그룹 CEO(원본 '자동 갱신도 체결')
-  assert.equal(check(s, D(CT, 'renew', 'masil_ceo', { terms: { fixedFeeKrw: 900000000 }, conditions: '성과 피 확인 조건' })).code, 403);
+  // 합의 근거(역제안) 없는 낮은 금액 '갱신'은 권한과 무관하게 422 — 조건변경 제안(통보·회신)으로(K2, 실제로는 28억 자동 갱신)
+  const unagreed = check(s, D(CT, 'renew', 'masil_ceo', { terms: { fixedFeeKrw: 900000000 }, conditions: '성과 피 확인 조건' }));
+  assert.equal(unagreed.code, 422);
+  assert.match(unagreed.message, /상대 합의 없는 금액 변경은 조건변경 제안\(통보·회신\)으로/);
   // 10억 초과 제안·조건 없는 갱신(현재 28억)·해지·보류는 그대로 그룹 CEO
   assert.equal(check(s, D(CT, 'change', 'masil_ceo', { terms: { fixedFeeKrw: 1100000000 }, conditions: 'x' })).code, 403);
   assert.equal(check(s, D(CT, 'renew', 'masil_ceo', { conditions: 'x' })).code, 403);
@@ -199,14 +205,14 @@ test('C4 GPT-R04 월할·연체 제외 확인 뒤 9억 조건변경 제안은 Ma
   assert.equal(agreed.contract.terms.fixedFeeKrw, 900000000);
 });
 
-test('C4 역제안(9억) 금액 그대로의 갱신은 그 고정 피로만 판단 — Masil 대표 가능, 다른 금액은 현재 판정 바닥', () => {
+test('C4 역제안(9억) 금액 그대로의 갱신은 그 고정 피로만 판단 — Masil 대표 가능, 다른 금액은 상대 합의 없음 422(K2)', () => {
   const DELIVER = (x) => E('task.updated', { taskId: x.contract.notice.taskId, action: 'delivered', evidence: '모의 수령증' }, 'contract_mgr');
   const s = run([G('feeSchedule', 'monthly_after'), G('overdue', 'exclude'), D(CT, 'change', 'group_ceo', { terms: { fixedFeeKrw: 2000000000 }, conditions: '성과 피 확인' }), DELIVER,
     E('external.reply', { target: CT, reply: 'counter', terms: { fixedFeeKrw: 900000000 } }, 'contract_mgr')]);
   assert.equal(s.contract.status, 'effect_unknown');
   assert.equal(lv(s, CT), 2);
   assert.equal(check(s, D(CT, 'renew', 'masil_ceo', { terms: { fixedFeeKrw: 900000000 }, conditions: '성과 피 확인' })).ok, true);
-  assert.equal(check(s, D(CT, 'renew', 'masil_ceo', { terms: { fixedFeeKrw: 800000000 }, conditions: '성과 피 확인' })).code, 403);
+  assert.equal(check(s, D(CT, 'renew', 'masil_ceo', { terms: { fixedFeeKrw: 800000000 }, conditions: '성과 피 확인' })).code, 422);
   assert.equal(check(s, D(CT, 'renew', 'masil_ceo', { conditions: '성과 피 확인' })).code, 403);
   const r = run([G('feeSchedule', 'monthly_after'), G('overdue', 'exclude'), D(CT, 'change', 'group_ceo', { terms: { fixedFeeKrw: 2000000000 }, conditions: '성과 피 확인' }), DELIVER,
     E('external.reply', { target: CT, reply: 'counter', terms: { fixedFeeKrw: 900000000 } }, 'contract_mgr'), D(CT, 'renew', 'masil_ceo', { terms: { fixedFeeKrw: 900000000 }, conditions: '성과 피 확인' })]);
@@ -225,9 +231,9 @@ test('C5 GPT-R05 확정 9조 + 미확정 1조에서 그 1조를 확정하면 반
   assert.deepEqual(check(s, RF(O('2026-09-09', 1e12))), { ok: true });
   // 다른 항목(금액이 다름)이면 닫히지 않으므로 합 초과 422
   assert.equal(check(s, RF(O('2026-09-09', 1e12 - 1))).code, 422);
-  // 명시 해소(resolves)도 같은 계산
-  const seq = s.scenarioOverlays[0].seq;
-  assert.equal(check(s, RF({ ...O('2026-09-10', 1e12), resolves: [seq] })).ok, true);
+  // 명시 해소(resolves, 항목 sid — K1)도 같은 계산
+  const sid = s.scenarioOverlays[0].sid;
+  assert.equal(check(s, RF({ ...O('2026-09-10', 1e12), resolves: [sid] })).ok, true);
   // 같은 사건 안 미확정 → 확정 순서도 반영 뒤 합으로
   const r = run([RF(O('2026-08-03', 1e12, 'unconfirmed'))]);
   assert.equal(check(r, RF(...Array.from({ length: 10 }, () => O('2026-08-03', 1e12)))).ok, true);

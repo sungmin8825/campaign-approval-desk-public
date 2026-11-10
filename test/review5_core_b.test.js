@@ -35,6 +35,9 @@ function run(steps) {
   return s;
 }
 const check = (s, step) => validateEvent(s, { requestKey: 'x', ...(typeof step === 'function' ? step(s) : step) });
+// 상대 역제안을 받은 상태(그룹 CEO 조건변경 18억 → 도달 → 역제안 fee, 효력 미확인) — 갱신 체결 금액의 합의 근거(K2)
+const withCounter = (steps, fee) => run([...steps, D(CT, 'change', 'group_ceo', { terms: { fixedFeeKrw: 1800000000 }, conditions: 'x' }), DELIVER,
+  E('external.reply', { target: CT, reply: 'counter', terms: { fixedFeeKrw: fee } }, 'contract_mgr')]);
 const ct = (s) => s.judgments[CT];
 const lv = (s, id) => s.judgments[id].effective.level;
 const task = (s, id) => s.tasks.find((t) => t.id === id);
@@ -63,12 +66,14 @@ test('Q1 Fable-v-core-b-NEW1 한도 30억 + 가정 확인 → Masil change 80억
   assert.equal(agreed.contract.terms.fixedFeeKrw, 2700000000);
 });
 
-test('Q1 Fable-v-core-b-NEW2 한도 이하·구간 밖 29억 갱신 체결은 Masil 대표 가능(판정 기준 28억보다 높아도), 한도 초과 35억은 403', () => {
+// K2(rulings4, GPT N02): 갱신 체결 금액은 현재 조건 또는 지금 유효한 역제안만 — 역제안을 먼저 받은 시나리오로 권한 판단을 본다
+test('Q1 Fable-v-core-b-NEW2 역제안 29억(한도 이하·구간 밖) 갱신 체결은 Masil 대표 가능(판정 기준 28억보다 높아도), 역제안 35억(한도 초과)은 403 — 역제안 없는 금액은 422', () => {
   const s = run([POLICY('contractLimit', 3000000000), FEE_OK('monthly_after')]);
-  assert.equal(check(s, D(CT, 'renew', 'masil_ceo', { conditions: '성과 피 확인', terms: { fixedFeeKrw: 2900000000 } })).ok, true);
-  const r = check(s, D(CT, 'renew', 'masil_ceo', { conditions: '성과 피 확인', terms: { fixedFeeKrw: 3500000000 } }));
+  assert.equal(check(withCounter([POLICY('contractLimit', 3000000000), FEE_OK('monthly_after')], 2900000000), D(CT, 'renew', 'masil_ceo', { conditions: '성과 피 확인', terms: { fixedFeeKrw: 2900000000 } })).ok, true);
+  const r = check(withCounter([POLICY('contractLimit', 3000000000), FEE_OK('monthly_after')], 3500000000), D(CT, 'renew', 'masil_ceo', { conditions: '성과 피 확인', terms: { fixedFeeKrw: 3500000000 } }));
   assert.equal(r.code, 403);
   assert.match(r.message, /3,500,000,000원 조건으로 체결·제안하려면 그룹 CEO\/이사회 결재가 필요해요/);
+  for (const fee of [2900000000, 3500000000]) assert.equal(check(s, D(CT, 'renew', 'masil_ceo', { conditions: '성과 피 확인', terms: { fixedFeeKrw: fee } })).code, 422, String(fee));
 });
 
 test('Q1 제안 금액의 R4(갱신 가정 전망 구간 안)·R14(대안 조합)도 본다 — 한도 100억·분기 선지급 확인', () => {
@@ -76,14 +81,18 @@ test('Q1 제안 금액의 R4(갱신 가정 전망 구간 안)·R14(대안 조합
   assert.equal(ct(s).effective.level, 1);
   // 80억 분기 선지급 20억(9/1)이 갱신 가정 전망의 하회 구간 안 → R4
   assert.equal(check(s, D(CT, 'change', 'masil_ceo', { conditions: 'x', terms: { fixedFeeKrw: 8000000000 } })).code, 403);
-  // 60억은 기본 전망 구간 밖이지만 연체 처리 대안에서 구간 안 → R14
-  assert.equal(check(s, D(CT, 'renew', 'masil_ceo', { conditions: 'x', terms: { fixedFeeKrw: 6000000000 } })).code, 403);
+  // 60억은 기본 전망 구간 밖이지만 연체 처리 대안에서 구간 안 → R14(갱신 체결은 역제안 60억을 받은 경우 — K2)
+  assert.equal(check(withCounter([POLICY('contractLimit', 10000000000), FEE_OK('quarterly_prepay')], 6000000000), D(CT, 'renew', 'masil_ceo', { conditions: 'x', terms: { fixedFeeKrw: 6000000000 } })).code, 403);
+  assert.equal(check(s, D(CT, 'change', 'masil_ceo', { conditions: 'x', terms: { fixedFeeKrw: 6000000000 } })).code, 403);
   assert.equal(check(s, D(CT, 'change', 'masil_ceo', { conditions: 'x', terms: { fixedFeeKrw: 5000000000 } })).ok, true);
   // 결의 전 한도 축소안(40억) 시나리오에서 50억은 한도 초과 → R14 로 그룹 CEO
-  const sc = run([POLICY('contractLimit', 10000000000), FEE_OK('monthly_after'), POLICY('contractLimit', 4000000000, false)]);
+  const scBase = [POLICY('contractLimit', 10000000000), FEE_OK('monthly_after'), POLICY('contractLimit', 4000000000, false)];
+  const sc = run(scBase);
   assert.equal(ct(sc).effective.level, 1);
-  assert.equal(check(sc, D(CT, 'renew', 'masil_ceo', { conditions: 'x', terms: { fixedFeeKrw: 5000000000 } })).code, 403);
-  assert.equal(check(sc, D(CT, 'renew', 'masil_ceo', { conditions: 'x', terms: { fixedFeeKrw: 4000000000 } })).ok, true);
+  assert.equal(check(withCounter(scBase, 5000000000), D(CT, 'renew', 'masil_ceo', { conditions: 'x', terms: { fixedFeeKrw: 5000000000 } })).code, 403);
+  assert.equal(check(withCounter(scBase, 4000000000), D(CT, 'renew', 'masil_ceo', { conditions: 'x', terms: { fixedFeeKrw: 4000000000 } })).ok, true);
+  assert.equal(check(sc, D(CT, 'change', 'masil_ceo', { conditions: 'x', terms: { fixedFeeKrw: 5000000000 } })).code, 403);
+  assert.equal(check(sc, D(CT, 'change', 'masil_ceo', { conditions: 'x', terms: { fixedFeeKrw: 4000000000 } })).ok, true);
 });
 
 test('Q1 조건 없는 갱신은 현재 고정 피로 — 기본 상태(28억 > 10억) Masil 403, 판정 권한 바닥은 해지·보류와 같이 유지', () => {

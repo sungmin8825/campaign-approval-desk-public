@@ -120,11 +120,18 @@ test('F#2 효력 미확인에서 역제안 25억으로 갱신 체결(terms) → 
   assert.equal(check(run(brokeOff), D(CT, 'renew', 'group_ceo', { conditions: 'x', terms: { fixedFeeKrw: -1 } })).code, 422);
 });
 
-test('F#2 갱신 체결 고정 피가 판정 기준보다 높으면 그룹 CEO 만(Masil 403), 낮으면 판정 권한으로 가능', () => {
+// K2(rulings4, GPT N02): 갱신 체결 금액은 현재 조건 또는 지금 유효한 역제안만 — 역제안을 먼저 받은 시나리오로 권한 판단을 본다
+test('F#2 역제안 금액으로 갱신 체결: 판정 기준보다 높으면 그룹 CEO 만(Masil 403), 낮으면 판정 권한으로 가능 — 역제안 없는 금액은 422', () => {
   const s = run([POLICY('contractLimit', 3000000000), FEE('monthly_after')]);
   assert.equal(ct(s).effective.level, 1);
-  assert.equal(check(s, D(CT, 'renew', 'masil_ceo', { conditions: 'x', terms: { fixedFeeKrw: 3500000000 } })).code, 403);
-  assert.equal(check(s, D(CT, 'renew', 'masil_ceo', { conditions: 'x', terms: { fixedFeeKrw: 2500000000 } })).ok, true);
+  const counter = (fee) => run([POLICY('contractLimit', 3000000000), FEE('monthly_after'), CHANGE(1800000000), DELIVER, REPLY('counter', { fixedFeeKrw: fee })]);
+  assert.equal(check(counter(3500000000), D(CT, 'renew', 'masil_ceo', { conditions: 'x', terms: { fixedFeeKrw: 3500000000 } })).code, 403);
+  assert.equal(check(counter(2500000000), D(CT, 'renew', 'masil_ceo', { conditions: 'x', terms: { fixedFeeKrw: 2500000000 } })).ok, true);
+  for (const fee of [3500000000, 2500000000]) {
+    const r = check(s, D(CT, 'renew', 'masil_ceo', { conditions: 'x', terms: { fixedFeeKrw: fee } }));
+    assert.equal(r.code, 422, String(fee));
+    assert.match(r.message, /상대 합의 없는 금액 변경은 조건변경 제안/);
+  }
 });
 
 test('F#2 통보 대기인 채 만료(8/31)가 지나면 효력 미확인(기록 남김)', () => {

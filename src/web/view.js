@@ -176,10 +176,11 @@ function view(state, meta = {}) {
       official: compareOfficial(raw, state.route.cash.days),
       overlays: state.overlays,
       rejected: state.rejected,
-      closedScenarios: state.closedScenarios || [],
-      // 열린 미확정 시나리오(U3) — 확정 입력이 해소할 대상을 고르게 seq 와 식별 정보만 사본으로
+      // 닫힌 미확정 시나리오 기록 — 닫힌 항목의 sid(K1)를 함께(seq 는 닫은 사건 번호)
+      closedScenarios: (state.closedScenarios || []).map((x) => ({ ...x, sid: x.scenario && x.scenario.sid != null ? x.scenario.sid : null })),
+      // 열린 미확정 시나리오(U3·K1) — 확정 입력이 해소할 항목(sid)을 고르게 식별 정보만 사본으로(seq 는 그 시나리오를 넣은 사건 번호)
       scenarioOverlays: (state.scenarioOverlays || []).map((o) => ({
-        seq: o.seq == null ? null : o.seq, kind: o.kind, date: o.date || null, amountKrw: o.amountKrw == null ? null : o.amountKrw,
+        sid: o.sid == null ? null : o.sid, seq: o.seq == null ? null : o.seq, kind: o.kind, date: o.date || null, amountKrw: o.amountKrw == null ? null : o.amountKrw,
         label: o.label || null, certainty: o.certainty || 'unconfirmed',
         channelId: o.channelId || null, fromDays: o.fromDays == null ? null : o.fromDays, toDays: o.toDays == null ? null : o.toDays,
         arIds: o.arIds ? [...o.arIds] : null, toDate: o.toDate || null,

@@ -633,15 +633,17 @@
     });
   }
 
-  // 열린 미확정 시나리오(seq 가 있는 것만, 같은 seq 는 한 줄) — 확정 입력이 해소할 대상 고르기(U3)
+  // 열린 미확정 시나리오 항목(sid 가 있는 것만, 항목마다 한 줄) — 확정 입력이 해소할 대상 고르기(U3·K1).
+  // 같은 사건의 여러 항목을 한 체크로 묶지 않는다(사건 번호가 같아도 다른 정보).
   function openScenarios() {
-    const seen = new Map();
-    for (const o of (data.cash && data.cash.scenarioOverlays) || []) {
-      if (o.seq == null) continue;
-      if (!seen.has(o.seq)) seen.set(o.seq, []);
-      seen.get(o.seq).push(o);
-    }
-    return Array.from(seen.entries()).map(([seq, list]) => ({ seq, list }));
+    return ((data.cash && data.cash.scenarioOverlays) || []).filter((o) => o.sid != null && o.sid !== '');
+  }
+  const resBox = (sid) => document.getElementById(`rfRes-${sid}`);
+  // 닫힌 시나리오 기록의 항목 번호(sid) — 옛 기록(sid 없음)은 시나리오를 넣은 사건 번호로
+  function scenarioSid(x) {
+    if (x.sid != null) return x.sid;
+    if (x.scenario && x.scenario.sid != null) return x.scenario.sid;
+    return x.scenario && x.scenario.seq != null ? x.scenario.seq : x.seq;
   }
   function scenarioText(o) {
     if (o.kind === 'terms_change') return `${o.channelId || ''} 결제조건 ${o.fromDays}일 → ${o.toDays}일`;
@@ -651,7 +653,7 @@
   function resolvesRow() {
     const sc = openScenarios();
     if (!sc.length) return '';
-    const items = sc.map(({ seq, list }) => `<label><input type="checkbox" id="rfRes-${esc(seq)}" data-res="${esc(seq)}"> ${list.map((o) => `${esc(o.label || '')} <span class="muted">${esc(scenarioText(o))}</span>`).join(' · ')} <span class="muted">#${esc(seq)}</span></label>`).join('');
+    const items = sc.map((o) => `<label><input type="checkbox" id="rfRes-${esc(o.sid)}" data-res="${esc(o.sid)}" value="${esc(o.sid)}"> ${esc(o.label || '')} <span class="muted">${esc(scenarioText(o))}</span> <span class="muted">#${esc(o.sid)}</span></label>`).join('');
     return `<div class="formrow checks" id="rfResRow"><b>이 확정 입력이 해소하는 미확정 정보</b>${items}<span class="muted">고르지 않으면 같은 항목(금액·날짜, 결제조건은 채널·일수)이 같은 시나리오만 자동으로 닫혀요.</span></div>`;
   }
   // 확실성 '확정'일 때만 해소 목록을 보이고 쓴다
@@ -660,15 +662,15 @@
     if (!row) return;
     const on = Boolean($('#rfCert') && $('#rfCert').value === 'confirmed');
     row.hidden = !on;
-    for (const { seq } of openScenarios()) { const el = $(`#rfRes-${seq}`); if (el) el.disabled = !on; }
+    for (const { sid } of openScenarios()) { const el = resBox(sid); if (el) el.disabled = !on; }
   }
   function chosenResolves() {
-    return openScenarios().map((x) => x.seq).filter((seq) => { const el = $(`#rfRes-${seq}`); return Boolean(el && el.checked); });
+    return openScenarios().map((x) => x.sid).filter((sid) => { const el = resBox(sid); return Boolean(el && el.checked); });
   }
 
   function describeChange(c) {
     const cert = c.certainty === 'unconfirmed' ? '미확정' : '확정';
-    const res = (c.resolves || []).map((seq) => { const x = openScenarios().find((o) => o.seq === seq); return `${x ? x.list.map((o) => o.label || scenarioText(o)).join(' · ') : ''} #${seq}`; });
+    const res = (c.resolves || []).map((sid) => { const x = openScenarios().find((o) => o.sid === sid); return `${x ? x.label || scenarioText(x) : ''} #${sid}`; });
     const tail = res.length ? ` · 해소: ${res.join(', ')}` : '';
     if (c.kind === 'terms_change') return `${c.channelId} 결제조건 ${c.fromDays}일 → ${c.toDays}일 · ${cert}${tail}`;
     const src = { operating: '영업 회수', group_support: '그룹 지원', finance: '재무팀' }[c.source] || c.source;
@@ -686,7 +688,7 @@
         <li>하회 구간: ${win(pv.windowsBefore)} → <b>${win(pv.windowsAfter)}</b></li>
         <li>승인권자가 바뀌는 건: <b>${pv.changed.length}건</b>${pv.changed.length ? ` — ${pv.changed.slice(0, 8).map((x) => `${esc(x.id)} ${LV[x.from]}→${LV[x.to]}`).join(', ')}${pv.changed.length > 8 ? ' 외' : ''}` : ''}</li>
         ${(pv.rejected || []).map((x) => `<li><span class="b bad">${esc(x.rule)} 반영 거부</span> ${esc(x.reason)} — 전망에 넣지 않고 기록만 해요</li>`).join('')}
-        ${(pv.closedScenarios || []).map((x) => `<li><span class="b asm">해소</span> 미확정 정보 ${esc((x.scenario && (x.scenario.label || x.scenario.kind)) || '')} 닫힘 — ${esc(x.reason || '')} <span class="muted">#${esc(x.scenario && x.scenario.seq != null ? x.scenario.seq : x.seq)}</span></li>`).join('')}
+        ${(pv.closedScenarios || []).map((x) => `<li><span class="b asm">해소</span> 미확정 정보 ${esc((x.scenario && (x.scenario.label || x.scenario.kind)) || '')} 닫힘 — ${esc(x.reason || '')} <span class="muted">#${esc(scenarioSid(x))}</span></li>`).join('')}
         ${(pv.newTasks || []).map((t) => `<li>새 작업: ${esc(t)}</li>`).join('')}
       </ul>`;
       if (r.gone) out += '<p><span class="b bad">하회 구간이 사라져요</span> 그룹 CEO 상신 대상이 줄어드는 입력이라 근거를 꼭 적어 주세요.</p>';
@@ -832,7 +834,7 @@
       <div class="tablewrap"><table class="wide"><thead><tr><th>인플루언서</th><th class="num">광고비 비중(순위)</th><th class="num">명목 ROAS</th><th class="num">실질 공헌이익(순위)</th><th class="num">실질 ROAS(순위)</th><th class="num">쿠폰 중복</th></tr></thead><tbody>${perf}</tbody></table></div>
       <p class="muted">공헌이익 = GMV − 환불 − 원가 − 채널 수수료 − 배송비 − 반품 물류비 − 광고비(각 1회, A05 §5). 붉은 행 = 광고비 상위 3명 중 공헌이익 하위 3명(배분 역전).</p>
       <h2>반영 거부된 입력</h2>${rej ? `<ul class="reasons">${rej}</ul>` : '<p class="muted">없음</p>'}
-      <h2>닫힌 미확정 시나리오</h2>${(data.cash.closedScenarios || []).length ? `<ul class="reasons">${data.cash.closedScenarios.map((x) => `<li>${md(x.at)} ${esc((x.scenario && x.scenario.label) || (x.scenario && x.scenario.kind) || '')} — ${esc(x.reason)} <span class="muted">#${esc(x.seq)}</span></li>`).join('')}</ul>` : '<p class="muted">없음</p>'}
+      <h2>닫힌 미확정 시나리오</h2>${(data.cash.closedScenarios || []).length ? `<ul class="reasons">${data.cash.closedScenarios.map((x) => `<li>${md(x.at)} ${esc((x.scenario && x.scenario.label) || (x.scenario && x.scenario.kind) || '')} — ${esc(x.reason)} <span class="muted">#${esc(scenarioSid(x))}${x.seq != null ? ` · 사건 #${esc(x.seq)}` : ''}</span></li>`).join('')}</ul>` : '<p class="muted">없음</p>'}
       <h2>원본 파일</h2><p class="muted mono">02_masil/financials/fin_cash_daily_ms · fin_ar_aging_ms · fin_ap_aging_ms · fin_cash_forecast_ms · inventory/sc_purchase_orders_ms · marketing/mkt_budget_plan_ms · mkt_orders_ms · mkt_returns_ms · mkt_coupons_ms · mkt_ad_spend_ms · mkt_cost_master_ms · master/m_campaign_ms · m_influencer_ms · m_channel_ms · inf001_exclusive_contract_notice.md · 00_common/approval_authority_policy.md · covenant_terms_ms.md</p>`;
   }
 
@@ -1000,7 +1002,7 @@
       } else {
         change = { kind: k, date: $('#rfDate').value, amountKrw: n('#rfAmt'), certainty: cert, source: k === 'inflow' ? $('#rfSource').value : 'finance', label: label || (k === 'outflow' ? '추가 유출' : '추가 유입') };
       }
-      // 확정 입력이 해소하는 미확정 시나리오를 골랐으면 그 seq 를 함께(고르지 않으면 서버 자동 규칙)
+      // 확정 입력이 해소하는 미확정 시나리오 항목을 골랐으면 그 sid 를 함께(고르지 않으면 서버 자동 규칙)
       if (cert === 'confirmed') { const resolves = chosenResolves(); if (resolves.length) change.resolves = resolves; }
       const payload = { changes: [change] };
       const res = await post('/api/preview', { type: 'finance.reforecast', actor: role, payload }, form);

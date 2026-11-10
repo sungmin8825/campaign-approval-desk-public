@@ -155,12 +155,16 @@ function closeScenarios(state, pred, reason, seq) {
   state.scenarioOverlays = keep;
 }
 
-// 확정 항목이 닫는 미확정 시나리오(C3): resolves(시나리오 seq)가 있으면 그것만, 없으면 '같은 항목'만 —
+// 미확정 시나리오 식별자는 항목 단위(K1): sid = '<사건 seq>.<그 사건 changes 안 순번(0부터)>' — 같은 사건의 다른 항목을 함께 닫지 않게.
+// ar_shift 처럼 채권이 나뉘어도 원 항목 순번을 유지한다.
+const sidOf = (seq, i) => `${seq}.${i}`;
+// 확정 항목이 닫는 미확정 시나리오(C3·K1): resolves(시나리오 sid)가 있으면 그것만, 없으면 '같은 항목'만 —
 // 유출·유입은 종류·날짜·금액, 결제조건은 채널·일수가 모두 같을 때(날짜만 같다고 닫지 않는다). 검증(C5 상한)도 같은 규칙.
+// 숫자(옛 사건 seq)는 검증이 받지 않는다 — 이미 기록된 옛 사건을 같은 결과로 재생할 때만 그 사건의 시나리오로 본다.
 const resolvesOf = (c) => (Array.isArray(c.resolves) && c.resolves.length ? c.resolves : null);
 function scenarioClosedBy(o, c) {
   const r = resolvesOf(c);
-  if (r) return r.includes(o.seq);
+  if (r) return r.some((q) => (typeof q === 'number' ? o.seq === q : o.sid === q));
   if (c.kind === 'terms_change') return o.kind === 'terms_change' && o.channelId === c.channelId && o.fromDays === c.fromDays && o.toDays === c.toDays;
   if (c.kind === 'outflow' || c.kind === 'inflow') return o.kind === c.kind && o.date === c.date && o.amountKrw === c.amountKrw;
   return false;
@@ -261,7 +265,8 @@ const APPLY = {
     state.bundles[id] = { id, root, planIds: items.map((x) => x.planId), total: items.reduce((s, x) => s + state.plans[x.planId].requested_budget_krw, 0), submittedAt: state.bizDate };
   },
   'finance.reforecast'(state, e) {
-    for (const c of e.payload.changes) {
+    for (const [i, c] of e.payload.changes.entries()) {
+      const sid = sidOf(e.seq, i);
       if (c.kind === 'inflow' && (c.source === 'group_support' || c.certainty === 'unconfirmed')) {
         state.rejected.push({
           seq: e.seq,
@@ -294,7 +299,7 @@ const APPLY = {
         const earlier = rows.filter((r) => c.toDate < dueOf(r, state.overlays)).map((r) => r.ar_id);
         const later = rows.filter((r) => c.toDate > dueOf(r, state.overlays)).map((r) => r.ar_id);
         if (earlier.length) state.rejected.push({ seq: e.seq, rule: 'R13', change: { ...c, arIds: earlier }, reason: '미확정 유리 정보(회수 앞당김)는 확정 전망에 넣지 않는다 — 확인되면 다시 입력' });
-        if (later.length) state.scenarioOverlays.push({ ...c, arIds: later, adverseOnly: true, label, source: c.source || 'finance', seq: e.seq });
+        if (later.length) state.scenarioOverlays.push({ ...c, arIds: later, adverseOnly: true, label, source: c.source || 'finance', seq: e.seq, sid });
         continue;
       }
       const favorable = c.kind === 'terms_change' && c.toDays < c.fromDays;
@@ -305,7 +310,7 @@ const APPLY = {
       const item = { ...c, label: c.label || '[재전망] 재무팀 입력', source: c.source || 'finance', seq: e.seq };
       // 미확정 불리 정보는 기본 전망 대신 시나리오로 — 승인권자는 높은 쪽으로(R14)
       if (unconfirmed) {
-        state.scenarioOverlays.push(item);
+        state.scenarioOverlays.push({ ...item, sid });
         continue;
       }
       state.overlays.push(item);
