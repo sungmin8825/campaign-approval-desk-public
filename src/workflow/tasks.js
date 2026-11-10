@@ -2,7 +2,7 @@
 const dates = require('../data/dates');
 const { ASSUMPTION_INFO, AUTH_LABEL, HORIZON } = require('../engine/policy');
 const { inWindow } = require('../engine/windows');
-const { CONTRACT_ID, CONTRACT_FACTS } = require('./contract');
+const { CONTRACT_ID, CONTRACT_FACTS, nextFeeDate } = require('./contract');
 
 const LEVEL_ROLE = ['marketing', 'masil_ceo', 'group_ceo'];
 const beyondHorizon = (p) => dates.nextBusinessDay(p.settlement_date) > HORIZON.end;
@@ -29,7 +29,8 @@ function deriveGaps(state) {
 }
 
 function statusOf(state, t) {
-  const log = state.taskLog[t.id] || [];
+  // since: 그 뒤에 들어온 사실로 다시 열린 작업 — 그 전 처리 기록은 상태에 세지 않는다
+  const log = (state.taskLog[t.id] || []).filter((l) => !t.since || l.seq > t.since);
   const last = log[log.length - 1];
   if (last && (last.action === 'done' || last.action === 'delivered')) return 'done';
   if (last && last.action === 'cancel') return 'cancelled';
@@ -84,6 +85,11 @@ function deriveTasks(state) {
   if (['renewed', 'auto_renewed', 'changed_agreed'].includes(c.status)) {
     add({ id: `fee_schedule:${CONTRACT_ID}`, kind: 'fee_schedule', title: '고정 피 지급 일정 확인 → 재무 전망 반영', owner: 'contract_mgr', itemId: CONTRACT_ID, due: '2026-08-31' });
   }
+  if (c.flags.elevate) {
+    // 체결 뒤 필요 권한 상승 — 필요 권한의 추인, 기한은 다음 고정 피 유출일(Q2)
+    const need = state.judgments[CONTRACT_ID].effective.level;
+    add({ id: `elevation:${CONTRACT_ID}`, kind: 'elevation', title: `전속계약 체결 뒤 권한 상향 — ${AUTH_LABEL[need]} 추인(갱신 승인) 필요, 고정 피 지급 전`, owner: LEVEL_ROLE[need], itemId: CONTRACT_ID, due: nextFeeDate(c, state.assumptions, state.bizDate) });
+  }
   if (c.status === 'auto_renewed') {
     add({ id: `unauthorized_report:${CONTRACT_ID}`, kind: 'unauthorized_report', title: '전속계약 미통보 자동갱신(권한 미경유) 그룹 보고', owner: 'group_ceo', itemId: CONTRACT_ID, due: null });
   }
@@ -102,7 +108,10 @@ function deriveTasks(state) {
   const byKey = {};
   for (const [id, j] of Object.entries(state.judgments)) for (const k of j.dependsOn || []) (byKey[k] = byKey[k] || []).push(id);
   for (const [k, items] of Object.entries(byKey)) {
-    add({ id: `assumption_check:${k}`, kind: 'assumption_check', title: `가정 확인: ${ASSUMPTION_INFO[k].label} — 확인 전까지 ${items.join('·')} 높은 권한 상신`, owner: ASSUMPTION_INFO[k].owner, itemId: null, items: items.sort(), due: null });
+    // 미확정 불리 정보는 확정 입력 또는 완료(해당 없음)로 닫힌다 — 완료 뒤 새 시나리오가 들어오면 다시 연다(Q3)
+    const ua = k === 'unconfirmedAdverse';
+    const since = ua ? Math.max(0, ...state.scenarioOverlays.map((o) => o.seq || 0)) : 0;
+    add({ id: `assumption_check:${k}`, kind: 'assumption_check', title: `가정 확인: ${ASSUMPTION_INFO[k].label} — 확인 전까지 ${items.join('·')} 높은 권한 상신${ua ? ' — 확정 입력 또는 완료(해당 없음)로 해소' : ''}`, owner: ASSUMPTION_INFO[k].owner, itemId: null, items: items.sort(), due: null, ...(since ? { since } : {}) });
   }
 
   // 확정 반영된 재전망 항목은 출처(재무·영업 회수 등)와 무관하게 재무팀 재검토(설계 §9.1)
@@ -161,6 +170,10 @@ function deriveWarnings(state) {
   const c = state.contract;
   if (['received', 'pending', 'notice_pending'].includes(c.status) && state.bizDate <= CONTRACT_FACTS.noticeDeadline) {
     w.push({ kind: 'contract_deadline', itemId: CONTRACT_ID, text: `전속계약 통보 기한 ${CONTRACT_FACTS.noticeDeadline} — 도달한 통보가 없으면 연 28억원 동일 조건 자동 갱신(체결로 간주)` });
+  }
+  if (c.flags.elevate) {
+    const need = state.judgments[CONTRACT_ID].effective.level;
+    w.push({ kind: 'contract_elevate', itemId: CONTRACT_ID, text: `전속계약 체결 뒤 사실이 바뀌어 필요한 승인권자가 ${AUTH_LABEL[need]}(체결 결재 ${AUTH_LABEL[c.concludedLevel]}) — 고정 피 지급 전 상위 결재·그룹 보고` });
   }
   if (c.status === 'auto_renewed') w.push({ kind: 'unauthorized', itemId: CONTRACT_ID, text: '전속계약 미통보 자동갱신 — CEO/이사회 권한을 거치지 않은 체결' });
   if (c.status === 'effect_unknown') w.push({ kind: 'effect_unknown', itemId: CONTRACT_ID, text: '전속계약 효력 미확인 — 계약 원문 확인과 CEO 재상신 필요' });

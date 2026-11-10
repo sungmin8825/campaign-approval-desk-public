@@ -38,6 +38,7 @@ function initialState(baseline) {
     assumptionStatus: {},
     overlays: [],
     scenarioOverlays: [], // 미확정 불리 정보(연기 요청·추가 유출 예상) — 기본 전망에는 넣지 않고 R14 시나리오로만
+    closedScenarios: [], // 확정 입력·확인 완료로 닫힌 미확정 시나리오 기록(Q3)
     perfAdjustments: [],
     perf: baseline.perfDefault,
     perfKey: 'default',
@@ -121,6 +122,11 @@ function refreshControl(state) {
     const ceoCommit = Boolean(plan.committed && plan.committed.level >= AUTH.group_ceo);
     if (plan.status === 'auto_confirmed' && !ceoCommit && inWindow(windows, vOutflow)) f.violation = true;
   }
+  // 계약 권한상향: 체결(갱신·수락된 조건변경)과 그 뒤 추인의 최고 권한보다 현재 필요 권한이 높으면(Q2)
+  const c = state.contract;
+  const top = ['renewed', 'changed_agreed'].includes(c.status) ? contractFlow.concludedLevel(c) : -1;
+  c.concludedLevel = top >= 0 ? top : null;
+  c.flags.elevate = top >= 0 && top < state.judgments[CONTRACT_ID].effective.level;
 }
 
 // 집행차단은 현재 사실로 계산한다: 집행일(영업일 보정)이 지났거나 오늘인데, 확정기한 전 집행이고, 유효한 승인이 없으면 차단.
@@ -136,6 +142,17 @@ function refreshBlocked(state) {
     if (blocked && !plan.flags.blocked) plan.log.push({ kind: 'blocked', at: state.bizDate });
     plan.flags.blocked = blocked;
   }
+}
+
+// 미확정 시나리오 닫기 — 지우지 않고 기록으로 옮긴다(Q3)
+const UA_TASK = 'assumption_check:unconfirmedAdverse';
+function closeScenarios(state, pred, reason, seq) {
+  const keep = [];
+  for (const o of state.scenarioOverlays) {
+    if (pred(o)) state.closedScenarios.push({ seq, at: state.bizDate, scenario: o, reason });
+    else keep.push(o);
+  }
+  state.scenarioOverlays = keep;
 }
 
 // 상대 합의는 그 시점 조건 판에만 유효(P6)
@@ -248,7 +265,11 @@ const APPLY = {
       if (c.kind === 'ar_shift') {
         const label = c.label || '[재전망] 매출채권 만기 변경';
         if (!unconfirmed) {
-          // 확정 만기: 같은 채권의 이전 미확정 연기 시나리오는 해소된다.
+          // 확정 만기: 같은 채권의 이전 미확정 연기 시나리오는 해소된다(닫힌 채권은 기록, Q3).
+          for (const o of state.scenarioOverlays) {
+            const closed = o.kind === 'ar_shift' ? o.arIds.filter((id) => c.arIds.includes(id)) : [];
+            if (closed.length) state.closedScenarios.push({ seq: e.seq, at: state.bizDate, scenario: { ...o, arIds: closed }, reason: '같은 채권 확정 만기 입력으로 해소' });
+          }
           state.scenarioOverlays = state.scenarioOverlays
             .map((o) => (o.kind === 'ar_shift' ? { ...o, arIds: o.arIds.filter((id) => !c.arIds.includes(id)) } : o))
             .filter((o) => o.kind !== 'ar_shift' || o.arIds.length > 0);
@@ -270,8 +291,17 @@ const APPLY = {
       }
       const item = { ...c, label: c.label || '[재전망] 재무팀 입력', source: c.source || 'finance', seq: e.seq };
       // 미확정 불리 정보는 기본 전망 대신 시나리오로 — 승인권자는 높은 쪽으로(R14)
-      if (unconfirmed) state.scenarioOverlays.push(item);
-      else state.overlays.push(item);
+      if (unconfirmed) {
+        state.scenarioOverlays.push(item);
+        continue;
+      }
+      state.overlays.push(item);
+      // 확정 반영: 같은 종류의 미확정 시나리오는 해소 — 유출·유입은 같은 날, 결제조건은 같은 채널·일수(Q3)
+      if (c.kind === 'terms_change') {
+        closeScenarios(state, (o) => o.kind === 'terms_change' && o.channelId === c.channelId && o.fromDays === c.fromDays && o.toDays === c.toDays, '같은 채널·일수 확정 결제조건 입력으로 해소', e.seq);
+      } else {
+        closeScenarios(state, (o) => o.kind === c.kind && o.date === c.date, '같은 날 확정 입력으로 해소', e.seq);
+      }
     }
   },
   'external.reply'(state, e) {
@@ -322,6 +352,8 @@ const APPLY = {
   'task.updated'(state, e) {
     const p = e.payload;
     (state.taskLog[p.taskId] = state.taskLog[p.taskId] || []).push({ action: p.action, evidence: p.evidence || null, at: state.bizDate, seq: e.seq, by: e.actor });
+    // 재무팀이 미확정 불리 정보 확인을 완료(해당 없음)하면 남은 시나리오를 모두 닫는다(Q3)
+    if (p.taskId === UA_TASK && p.action === 'done') closeScenarios(state, () => true, '재무팀 확인 완료(해당 없음)로 해소', e.seq);
     contractFlow.applyTaskUpdate(state, p);
   },
   'ai.memo'(state, e) {

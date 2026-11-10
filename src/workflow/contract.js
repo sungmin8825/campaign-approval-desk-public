@@ -1,4 +1,6 @@
 // 전속계약(CT-INF-001). 근거: inf001_exclusive_contract_notice.md
+const dates = require('../data/dates');
+
 const CONTRACT_ID = 'CT-INF-001';
 const CONTRACT_FACTS = {
   influencerId: 'INF-001',
@@ -40,6 +42,11 @@ function applyDecision(state, entry, p) {
   c.decision = p.decision;
   c.conditions = p.conditions || c.conditions;
   c.flags.stale = false;
+  if (c.flags.elevate && ['renewed', 'changed_agreed'].includes(c.status)) {
+    // 체결 뒤 권한상향의 상위 추인 — 체결 상태·조건·통보는 그대로(Q2)
+    c.log.push({ kind: 'ratified', by: entry.role, level: entry.level, at: entry.at, seq: entry.seq });
+    return;
+  }
   if (p.decision === 'renew') {
     c.status = 'renewed';
     // 합의 고정 피(역제안 수락 등)로 체결하면 그 조건으로 — 없으면 기존 조건 그대로
@@ -102,6 +109,20 @@ function applyReply(state, e) {
   }
 }
 
+// 체결 결정(renewed 는 마지막 갱신, changed_agreed 는 수락된 마지막 조건변경)과 그 뒤 추인(renew) 중 최고 권한(-1 이면 없음)
+function concludedLevel(contract) {
+  const apps = contract.approvals || [];
+  const i = apps.map((a) => a.decision).lastIndexOf(contract.status === 'changed_agreed' ? 'change' : 'renew');
+  if (i < 0) return -1;
+  return Math.max(...apps.slice(i).filter((a, k) => k === 0 || a.decision === 'renew').map((a) => a.level));
+}
+
+// 다음 고정 피 유출일(영업일 보정) — 지났으면 마지막 유출일
+function nextFeeDate(contract, assumptions, bizDate) {
+  const days = contractOutflows({ ...contract, status: 'renewed' }, assumptions).map((o) => dates.nextBusinessDay(o.date)).sort();
+  return days.find((d) => d >= bizDate) || days[days.length - 1] || null;
+}
+
 // 업무일이 하루 지날 때 계약 기한 규칙
 function onDay(state, day) {
   const c = state.contract;
@@ -122,4 +143,4 @@ function onDay(state, day) {
   }
 }
 
-module.exports = { CONTRACT_ID, CONTRACT_FACTS, isRenewed, contractOutflows, applyDecision, applyTaskUpdate, applyReply, onDay };
+module.exports = { CONTRACT_ID, CONTRACT_FACTS, isRenewed, contractOutflows, applyDecision, applyTaskUpdate, applyReply, onDay, concludedLevel, nextFeeDate };

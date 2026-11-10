@@ -196,4 +196,23 @@ function routeAll(input) {
   return { items, windows, cash, alternatives: alts, bundleControl };
 }
 
-module.exports = { routePlan, routeContract, routeAll, bundleControlTotal };
+// 계약 결정이 체결·제안하려는 고정 피의 필요 권한(Q1) — 판정과 같은 계산(R3 한도, '갱신한다면' 전망의 R4,
+// 대안 조합 R14)을 그 금액으로 다시 한다. 결정 검증 때만 부른다.
+function requiredContractLevel(input, fee) {
+  const contract = { ...input.contract, terms: { fixedFeeKrw: fee } };
+  const inp = { ...input, contract };
+  const memo = new Map();
+  const ctx = (assumptions, overlays, policy) => {
+    const k = JSON.stringify([assumptions, overlays === input.overlays]);
+    if (!memo.has(k)) memo.set(k, windowsFor(inp, assumptions, 'renewed', overlays).windows);
+    return { policy, assumptions, renewedWindows: memo.get(k) };
+  };
+  let level = routeContract(contract, ctx(input.assumptions, input.overlays, input.policy)).level;
+  for (const set of alternativeSets(inp)) {
+    if (!set.keys.some((k) => k !== 'contractOutcome')) continue; // 판정과 같이 계약 결과 차원만 다른 조합은 뺀다
+    level = Math.max(level, routeContract(contract, ctx(set.assumptions, set.overlays, set.policy || input.policy)).level);
+  }
+  return level;
+}
+
+module.exports = { routePlan, routeContract, routeAll, bundleControlTotal, requiredContractLevel };
