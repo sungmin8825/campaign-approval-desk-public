@@ -13,6 +13,12 @@
     renewed: '갱신 체결', changed_agreed: '조건변경 체결', terminated: '해지확정(8/31 만료)', auto_renewed: '자동갱신(권한 미경유)',
   };
   const CDECISION = { renew: '갱신 승인', change: '조건변경 제안', terminate: '해지 결정', hold: '보류' };
+  // 계약 결정의 최소 권한(R3: 연 고정 피 한도 이하도 Masil 대표) — 그 아래 역할에는 결정 양식을 열지 않는다
+  const CONTRACT_MIN_LEVEL = 1;
+  const FEE_RECHECK = '제안·체결 금액으로 승인권자를 다시 확인해요';
+  // 상대 회신(통보 도달)을 기다리는 계약 상태 — 끝난 결정이 아니다
+  const CWAITING = new Set(['notice_pending', 'negotiating']);
+  const CWAIT_TEXT = '상대 회신(통보 도달) 대기 중 — 회신이 오면 다시 결정해요';
   const REPLY = { accept: '수락', reject: '거절', counter: '역제안', no_reply: '무응답' };
   const TASK_STATUS = { open: '열림', in_progress: '진행', done: '완료', cancelled: '취소', overdue: '지연' };
   const MAX_KRW = 1000000000000; // 금액 상한 1조원(서버와 같은 기준)
@@ -382,8 +388,8 @@
     return `<div class="memo">${esc(m.text)}</div><div class="muted">${m.mode === 'ai' ? `<span class="b ai">AI</span> ${esc(m.model || '')}` : '<span class="b warn">템플릿(규칙 기반)</span>'} · 권고 <b>${esc(m.recommendationLabel || m.recommendation)}</b> · ${m.valid ? '<span class="b ok">숫자 출처 검증 통과(문장 판단은 사람 몫)</span>' : '<span class="b bad">숫자 출처 검증 실패</span>'}${rej}${m.aiError ? ` · <span class="b warn">AI 호출 실패(${esc(m.aiError)})</span>` : ''} · 판정 버전 ${m.judgmentVersion}</div>`;
   }
 
-  // 결정할 수 없는 건(결정이 끝난 건)은 새 메모를 만들지 않는다(과금 보호).
-  function memoBlock(item, canMake) {
+  // 결정할 수 없는 건(결정이 끝난 건·상대 회신 대기 계약)은 새 메모를 만들지 않는다(과금 보호).
+  function memoBlock(item, canMake, idle = '결정이 끝난 건이라 새 메모를 만들지 않아요.') {
     const m = item.memo;
     const pm = !m && item.previousMemo ? item.previousMemo : null;
     let body = m ? memoBody(m) : '<p class="muted">이 판정 버전의 메모가 아직 없어요.</p>';
@@ -392,7 +398,7 @@
     if (pm) body += `<details><summary>이전 판정(v${esc(pm.judgmentVersion)}) 메모</summary>${memoBody(pm)}</details>`;
     const btn = canMake
       ? `<div class="actions"><button class="ghost" data-act="memo" data-id="${esc(item.id)}">${m ? (m.stale ? '다시 만들기' : '다시 생성') : 'AI 판단 메모 만들기'}</button></div>`
-      : '<p class="muted">결정이 끝난 건이라 새 메모를 만들지 않아요.</p>';
+      : `<p class="muted">${esc(idle)}</p>`;
     return `<h3>AI 판단 메모 <span class="b ai">AI</span></h3>${body}${btn}<p class="muted">AI 는 설명·권고만 합니다. 승인권자와 숫자는 규칙 엔진이 정하고, 결재는 사람이 합니다.</p>`;
   }
 
@@ -474,6 +480,13 @@
     ].join('');
     const decidable = contractDecidable(c);
     const canDecide = AUTH[role] != null && AUTH[role] >= j.effective.level && decidable;
+    // 판정보다 낮은 권한이라도 조건변경 제안·역제안 금액 갱신은 그 금액으로 서버가 권한을 다시 판정한다(설계 §18.2 C4, E2).
+    // 계약 최소 권한(R3 Masil 대표) 이상만, 체결 뒤 추인(권한상향)은 상위만이라 열지 않는다.
+    const ratifying = Boolean(c.flags && c.flags.elevate);
+    const byFee = !canDecide && decidable && !ratifying && AUTH[role] != null && AUTH[role] >= CONTRACT_MIN_LEVEL;
+    // 통보 준비·협상중은 끝난 결정이 아니라 상대 회신(통보 도달) 대기(E3)
+    const idle = CWAITING.has(c.status) ? CWAIT_TEXT : null;
+    const blocked = decidable ? `이 계약은 ${LV[j.effective.level]} 결재 대상이에요.` : (idle || '결정이 끝났어요.');
     return `
       <div class="card">
         <h3>${esc(c.id)} 전속계약 · <span class="st">${esc(CSTATUS[c.status] || c.status)}</span> ${contractBadges(c)}</h3>
@@ -482,27 +495,31 @@
         <p class="muted">캠페인 확대 기안을 부결해도 이 계약은 갱신될 수 있어요(R8). 두 건의 기한을 함께 관리합니다.</p>
         <table class="facts">${facts}</table>
         ${contractHistory(c)}
-        ${memoBlock(c, decidable)}
-        ${canDecide ? decisionForm(c.id, true) : `<p class="muted">${decidable ? `이 계약은 ${LV[j.effective.level]} 결재 대상이에요.` : '결정이 끝났어요.'}</p>`}
+        ${memoBlock(c, decidable, idle || undefined)}
+        ${canDecide ? decisionForm(c.id, true) : byFee ? decisionForm(c.id, true, null, { byFee: true, level: j.effective.level }) : `<p class="muted">${esc(blocked)}</p>`}
         ${opinionsBlock(c.opinions, c.id)}
       </div>`;
   }
 
-  function decisionForm(id, isContract, plan) {
+  function decisionForm(id, isContract, plan, opts = {}) {
     // 이미 확정된 건의 상위 추가 결재는 철회 불가 — 서버가 허용하는 결정(추가 승인·동결 유지)만 보여 준다.
     const locked = plan && ['confirmed', 'auto_confirmed'].includes(plan.status);
     const amended = plan && plan.flags && plan.flags.amended;
     // 체결 뒤 권한상향 계약: 체결 조건 그대로 상위 권한이 추인(renew)만 한다
     const ratify = isContract && Boolean(data.contract.flags && data.contract.flags.elevate);
-    const btn = ratify
+    // 에이전시 역제안이 있으면 갱신 승인 때 합의한 고정 피로 체결할 수 있게(기본값 = 역제안 금액)
+    const counter = isContract && !ratify && counterOf(data.contract) && counterOf(data.contract).fixedFeeKrw;
+    // 판정 권한보다 낮은 역할(E2): 제안·체결 금액으로 권한을 다시 보는 결정만 — 조건변경 제안, 유효한 역제안 금액 그대로의 갱신 승인
+    const byFee = isContract && !ratify && opts.byFee;
+    const btn = byFee
+      ? `<button class="warn" data-dec="change">조건변경 제안</button>${counter ? '<button class="ok" data-dec="renew">역제안 금액으로 갱신 승인</button>' : ''}<span class="muted">${esc(FEE_RECHECK)}. 해지·보류·현재 조건 갱신은 ${esc(LV[opts.level])} 결재 대상이에요.</span>`
+      : ratify
       ? '<button class="ok" data-dec="renew">추인(체결 조건 그대로 상위 결재)</button><span class="muted">체결 뒤 사실이 바뀌어 필요한 승인권자가 높아졌어요. 고정 피 지급 전 추인하고 그룹에 보고해요.</span>'
       : isContract
       ? '<button class="ok" data-dec="renew">갱신 승인</button><button class="warn" data-dec="change">조건변경 제안</button><button class="danger" data-dec="terminate">해지 결정</button><button class="ghost" data-dec="hold">보류</button>'
       : locked
         ? `<button class="ok" data-dec="approve">${amended ? '변경안 재승인(동결 해제)' : '상위 추가 승인(동결 해제)'}</button><button class="ghost" data-dec="hold">보류(집행 동결 유지)</button><span class="muted">확정된 건이라 거절·조건부로 철회할 수 없어요.</span>`
         : '<button class="ok" data-dec="approve">승인</button><button class="warn" data-dec="conditional">조건부 승인</button><button class="danger" data-dec="reject">거절</button><button class="ghost" data-dec="hold">보류(정보 요청)</button>';
-    // 에이전시 역제안이 있으면 갱신 승인 때 합의한 고정 피로 체결할 수 있게(기본값 = 역제안 금액)
-    const counter = isContract && !ratify && counterOf(data.contract) && counterOf(data.contract).fixedFeeKrw;
     return `<div data-form="decision"><h3>결정 (${esc(ROLE_LABEL[role])})</h3>
       <div class="formrow"><textarea id="decReason" required maxlength="1000" placeholder="결정 사유(필수)"></textarea></div>
       <div class="formrow"><input id="decCond" maxlength="500" placeholder="${isContract ? '승인 조건(성과 피 미확인이면 필수)' : '조건(조건부 승인 시)'}" style="flex:1">${isContract && !ratify ? `<input id="decFee" type="number" min="1" max="${MAX_KRW}" step="1" placeholder="제안 고정 피(원, 조건변경 시)">` : ''}</div>

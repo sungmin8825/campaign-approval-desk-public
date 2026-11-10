@@ -2,11 +2,17 @@
 const dates = require('../data/dates');
 const { HORIZON } = require('./policy');
 
-// 채권의 현재 결제 일수 — 결제조건 변경을 사건 순서대로 그 행의 현재 일수에 적용(재전망 검증도 이 값을 쓴다)
+// 채권의 현재 결제 일수 — 결제조건 변경을 사건 순서대로 그 행의 현재 일수에 적용(재전망 검증도 이 값을 쓴다).
+// 미확정 연장 시나리오(R14)가 같은 채널·같은 기존 일수로 여럿이면 가장 불리한 것(toDays 최대) 하나로 본다 —
+// 먼저 들어온 덜 불리한 요청이 뒤의 더 불리한 가능성을 지우지 못하게(입력 순서 무관, ar_shift adverseOnly 와 같은 원칙, E1).
+const isUnconfirmedTerms = (o) => o.kind === 'terms_change' && o.certainty === 'unconfirmed';
 function termsDaysOf(r, overlays) {
   let days = dates.diffDays(r.due_date, r.invoice_date);
   for (const t of overlays) {
-    if (t.kind === 'terms_change' && r.channel_id === t.channelId && days === t.fromDays) days = t.toDays;
+    if (t.kind !== 'terms_change' || r.channel_id !== t.channelId || days !== t.fromDays) continue;
+    days = isUnconfirmedTerms(t)
+      ? Math.max(...overlays.filter((o) => isUnconfirmedTerms(o) && o.channelId === t.channelId && o.fromDays === t.fromDays).map((o) => o.toDays))
+      : t.toDays;
   }
   return days;
 }
