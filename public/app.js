@@ -506,7 +506,7 @@
     return `<div data-form="decision"><h3>결정 (${esc(ROLE_LABEL[role])})</h3>
       <div class="formrow"><textarea id="decReason" required maxlength="1000" placeholder="결정 사유(필수)"></textarea></div>
       <div class="formrow"><input id="decCond" maxlength="500" placeholder="${isContract ? '승인 조건(성과 피 미확인이면 필수)' : '조건(조건부 승인 시)'}" style="flex:1">${isContract && !ratify ? `<input id="decFee" type="number" min="1" max="${MAX_KRW}" step="1" placeholder="제안 고정 피(원, 조건변경 시)">` : ''}</div>
-      ${counter ? `<div class="formrow"><label for="decAgreed">합의 고정 피(원) — 갱신 승인 시 이 조건으로 체결</label><input id="decAgreed" type="number" min="1" max="${MAX_KRW}" step="1" value="${esc(counter)}"><span class="muted">에이전시 역제안 ${won(counter)}</span></div>` : ''}
+      ${counter ? `<div class="formrow"><label for="decAgreed">합의 고정 피(원) — 갱신 승인 시 이 조건으로 체결</label><input id="decAgreed" type="number" readonly value="${esc(counter)}"><span class="muted">에이전시 역제안 ${won(counter)} 그대로만 체결할 수 있어요(다른 금액은 조건변경 제안)</span></div>` : ''}
       <div class="actions" data-decide="${esc(id)}">${btn}</div></div>`;
   }
 
