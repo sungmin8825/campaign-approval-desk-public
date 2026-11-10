@@ -460,9 +460,12 @@ test('F9 회귀: Fable 84개 메모 단위 채택 95% 이상(남는 거부는 �
   assert.ok(adopted / FABLE_84.length >= 0.95, `${adopted}/84\n${rejected.map((r) => `#${r.i} ${r.unknown}`).join('\n')}`);
   // 프롬프트 규칙 1 에 적힌 수량(두 건·두 가지) 부류만 남는다
   for (const r of rejected) assert.ok(r.unknown.every((u) => /^수 표현 '(?:한|두|세|네)\s*(?:건|가지)'$/.test(u)), `#${r.i} ${r.unknown}`);
-  // 기존 정상 말뭉치: 이번 수정 전에 거부되던 2개(의도적 수량 '두 가지'·'하위 결재 대상이 아닙니다') 밖으로 늘지 않는다
+  // 기존 정상 말뭉치: 의도적 수량 '두 가지' 1개만 거부 — rulings6 H1: '하위 결재 대상이 아닙니다'(하위 권한 배척)는 허용 예외가 아니라 정상 통과
   const normalRejected = EXISTING_NORMAL.filter(([t, id]) => !renderFor(t, id).ok).map(([t]) => t);
   assert.ok(EXISTING_NORMAL.length >= 270, String(EXISTING_NORMAL.length));
-  assert.ok(normalRejected.length <= 2 && normalRejected.every((t) => /두 가지|하위 결재 대상이 아닙니다/.test(t)), normalRejected.join('\n'));
+  assert.ok(normalRejected.length <= 1 && normalRejected.every((t) => /두 가지/.test(t)), normalRejected.join('\n'));
+  const hawi = EXISTING_NORMAL.find(([t]) => t.startsWith('이 건은 {{authority}} 결재 대상이지 하위 결재 대상이 아닙니다.'));
+  assert.ok(hawi);
+  assert.deepEqual(renderFor(...hawi).unknown, []);
   for (const t of [GPT_X04, ...GPT_X05, ...GPT_X06]) assert.equal((await generate(t)).mode, 'template', t);
 });
