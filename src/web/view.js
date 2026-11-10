@@ -83,6 +83,7 @@ function view(state, meta = {}) {
       termsRev: p.termsRev || 0,
       committed: p.committed || null,
       reviewFloor: p.reviewFloor == null ? null : p.reviewFloor,
+      heldLevel: p.heldLevel == null ? null : p.heldLevel,
       bundleId: p.bundleId,
       status: p.status,
       // 낡음(재판정 필요)은 결재대기·보류 건에만 의미가 있다 — 확정·거절 건에는 표시하지 않는다(사본, 상태 원본은 그대로)
@@ -121,6 +122,7 @@ function view(state, meta = {}) {
     counter: c.counter || null,
     lateNotice: Boolean(c.flags.lateNotice),
     decidable: decidable(state, CONTRACT_ID),
+    concludedLevel: c.concludedLevel == null ? null : c.concludedLevel,
     approvals: c.approvals || [],
     judgment: judgmentView(cj),
     opinions: state.opinions.filter((o) => o.itemId === CONTRACT_ID),
@@ -163,6 +165,7 @@ function view(state, meta = {}) {
       official: compareOfficial(raw, state.route.cash.days),
       overlays: state.overlays,
       rejected: state.rejected,
+      closedScenarios: state.closedScenarios || [],
     },
     plans,
     contract,

@@ -140,7 +140,8 @@
     if (p.judgment && p.judgment.dependsOn.length) out.push('<span class="b asm">가정 의존</span>');
     if (f.elevate) out.push('<span class="b bad">권한상향·집행동결</span>');
     if (f.amended) out.push('<span class="b bad">변경 재승인 필요·집행동결</span>');
-    if (f.heldFrozen && !f.elevate && !f.amended) out.push('<span class="b warn">보류·집행동결</span>');
+    if (f.heldFrozen && !f.elevate && !f.amended) out.push(`<span class="b warn">보류·집행동결${p.heldLevel != null ? `(${esc(LV[p.heldLevel])} 이상만 해제)` : ''}</span>`);
+    if (f.postExecution) out.push('<span class="b warn">집행 뒤 변경 — 사후 재승인</span>');
     if (f.blocked) out.push('<span class="b bad">집행차단</span>');
     if (f.violation) out.push('<span class="b bad">통제위반</span>');
     if (f.unauthorized && !f.violation) out.push('<span class="b warn">권한 미경유</span>');
@@ -337,7 +338,7 @@
         ${kpi(c.openGaps, '미확인 정보 공백', c.openGaps ? 'warn' : '', 'tasks')}
       </div>
       <h2>지금 확인할 것</h2>
-      ${data.warnings.length ? `<ul class="warnlist">${data.warnings.map((w) => `<li class="${['violation', 'unauthorized', 'blocked', 'elevate', 'amended', 'r6_deadline', 'contract_elevate'].includes(w.kind) ? 'bad' : ''}" data-item="${esc(w.itemId)}">${esc(w.text)}</li>`).join('')}</ul>` : '<p class="muted">경고 없음</p>'}
+      ${data.warnings.length ? `<ul class="warnlist">${data.warnings.map((w) => `<li class="${['violation', 'unauthorized', 'blocked', 'elevate', 'amended', 'amended_unapproved', 'r6_deadline', 'contract_elevate'].includes(w.kind) ? 'bad' : ''}" data-item="${esc(w.itemId)}">${esc(w.text)}</li>`).join('')}</ul>` : '<p class="muted">경고 없음</p>'}
       <h2>Masil 현금 전망 (7/1~9/30, 영업일 기준 covenant)</h2>
       <div class="card">${cashChart()}
         <p class="muted">기초 ${won(data.cash.opening)}(${data.cash.openingDate} 자금일보 종가) <span class="b src">원본</span> · 매출채권·매입채무(po_id=NONE)·발주 지급 스케줄 합산 <span class="b calc">계산</span>${data.cash.overlays.length ? ` · 재전망 입력 ${data.cash.overlays.length}건 <span class="b mock">[모의]</span>` : ''}</p>
@@ -410,10 +411,13 @@
       factRow('이 캠페인 실적', `실질 ROAS ${num(p.campaignPerf.realRoas)} · 반품률 ${pct(p.campaignPerf.returnRate)}`, '<span class="b calc">표본</span>'),
     ].join('');
     const decidable = planDecidable(p);
-    const canDecide = AUTH[role] != null && AUTH[role] >= j.effective.level && decidable;
+    // 상위자가 보류로 동결한 확정 건은 보류권자 이상만 풀 수 있다(서버와 같은 기준)
+    const need = Math.max(j.effective.level, p.flags && p.flags.heldFrozen && p.heldLevel != null ? p.heldLevel : -1);
+    const canDecide = AUTH[role] != null && AUTH[role] >= need && decidable;
     const termsTag = (a) => (a.termsRev != null && p.termsRev != null ? ` · ${a.termsRev === p.termsRev ? '현재 조건' : '이전 조건'}` : '');
     // 확정기한 경과 기록도 결재 이력에(변경안을 재승인하지 않은 채 자동확정된 건은 따로 표시)
-    const deadlineLogs = (p.log || []).filter((l) => l.kind === 'deadline').map((l) => `<li>${md(l.at)} 확정기한 경과 — ${l.amendedUnapproved ? '<span class="b bad">변경안 미승인 자동확정</span> 권한 미경유' : esc(STATUS[l.result] || l.result)}</li>`).join('');
+    const deadlineLogs = (p.log || []).filter((l) => l.kind === 'deadline').map((l) => `<li>${md(l.at)} 확정기한 경과 — ${l.amendedUnapproved ? '<span class="b bad">변경안 미승인 자동확정</span> 권한 미경유' : esc(STATUS[l.result] || l.result)}</li>`).join('')
+      + (p.log || []).filter((l) => l.kind === 'recommitted').map((l) => `<li>${md(l.at)} ${esc(ROLE_LABEL[l.by] || l.by)} 변경 승인 → 새 확정 조건${l.previous ? ` (이전 확정 원안 ${won(l.previous.requested_budget_krw)} · ${esc(l.previous.settlement_date)})` : ''}</li>`).join('');
     const approvalRows = p.approvals.map((a) => `<li>${md(a.at)} ${esc(ROLE_LABEL[a.role])} — ${esc(STATUS[a.decision === 'approve' ? 'approved' : a.decision === 'conditional' ? 'conditional' : a.decision === 'reject' ? 'rejected' : 'hold'])} (v${a.version}${termsTag(a)}) ${esc(a.reason)}${a.conditions ? ` · 조건: ${esc(a.conditions)}` : ''}</li>`).join('');
     const approvals = approvalRows || deadlineLogs ? `<ul class="reasons">${approvalRows}${deadlineLogs}</ul>` : '';
     return `
@@ -440,6 +444,8 @@
       auto_renewed: () => '통보 기한까지 도달한 통보 없음 → 자동갱신(권한 미경유)',
       expired_in_negotiation: () => '협상 중 만료 → 계약효력 미확인',
       late_notice: () => '기한 뒤 통보 도달 — 효력은 계약 원문 확인 필요',
+      expired_notice_pending: () => '통보 대기 중 만료 → 계약효력 미확인',
+      ratified: (l) => `${esc(ROLE_LABEL[l.by] || l.by)} 추인(체결 뒤 권한상향)`,
     };
     const logs = (c.log || []).filter((l) => l.kind !== 'decision').map((l) => `<li>${md(l.at)} ${LOG[l.kind] ? LOG[l.kind](l) : esc(l.kind)}</li>`).join('');
     return `<h3>결재 이력</h3>${appr ? `<ul class="reasons">${appr}</ul>` : '<p class="muted">없음</p>'}
@@ -781,6 +787,7 @@
       <div class="tablewrap"><table class="wide"><thead><tr><th>인플루언서</th><th class="num">광고비 비중(순위)</th><th class="num">명목 ROAS</th><th class="num">실질 공헌이익(순위)</th><th class="num">실질 ROAS(순위)</th><th class="num">쿠폰 중복</th></tr></thead><tbody>${perf}</tbody></table></div>
       <p class="muted">공헌이익 = GMV − 환불 − 원가 − 채널 수수료 − 배송비 − 반품 물류비 − 광고비(각 1회, A05 §5). 붉은 행 = 광고비 상위 3명 중 공헌이익 하위 3명(배분 역전).</p>
       <h2>반영 거부된 입력</h2>${rej ? `<ul class="reasons">${rej}</ul>` : '<p class="muted">없음</p>'}
+      <h2>닫힌 미확정 시나리오</h2>${(data.cash.closedScenarios || []).length ? `<ul class="reasons">${data.cash.closedScenarios.map((x) => `<li>${md(x.at)} ${esc((x.scenario && x.scenario.label) || (x.scenario && x.scenario.kind) || '')} — ${esc(x.reason)} <span class="muted">#${esc(x.seq)}</span></li>`).join('')}</ul>` : '<p class="muted">없음</p>'}
       <h2>원본 파일</h2><p class="muted mono">02_masil/financials/fin_cash_daily_ms · fin_ar_aging_ms · fin_ap_aging_ms · fin_cash_forecast_ms · inventory/sc_purchase_orders_ms · marketing/mkt_budget_plan_ms · mkt_orders_ms · mkt_returns_ms · mkt_coupons_ms · mkt_ad_spend_ms · mkt_cost_master_ms · master/m_campaign_ms · m_influencer_ms · m_channel_ms · inf001_exclusive_contract_notice.md · 00_common/approval_authority_policy.md · covenant_terms_ms.md</p>`;
   }
 

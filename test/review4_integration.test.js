@@ -63,3 +63,19 @@ test('병합: 화면 데이터에 승인 조건 판(termsRev)·확정 원안(com
   assert.equal(v.flags.amended, true);
   assert.ok('reviewFloor' in v);
 });
+
+test('2차 병합: 화면 데이터에 보류 최고 권한(heldLevel)·닫힌 시나리오(closedScenarios)·계약 체결 권한(concludedLevel)', () => {
+  const s = run([
+    E('gap.answered', { gapId: 'overdue', answer: '연체분 제외 확인', value: 'exclude' }, 'finance'),
+    decide('PLAN-004', 'masil_ceo'),
+    E('clock.advanced', { to: '2026-07-18' }, 'finance'),
+    E('assumption.changed', { key: 'overdue', value: 'ap_only_at_start', confirmed: true }, 'finance'),
+    decide('PLAN-004', 'group_ceo', 'hold'),
+    E('finance.reforecast', { changes: [{ kind: 'outflow', date: '2026-09-09', amountKrw: 2000000000, certainty: 'unconfirmed', label: '예상 유출' }] }, 'finance'),
+    E('finance.reforecast', { changes: [{ kind: 'outflow', date: '2026-09-09', amountKrw: 2000000000, certainty: 'confirmed', label: '확정 유출' }] }, 'finance'),
+  ]);
+  const v = view(s);
+  assert.equal(v.plans.find((x) => x.id === 'PLAN-004').heldLevel, 2);
+  assert.equal(v.cash.closedScenarios.length, 1);
+  assert.ok('concludedLevel' in v.contract);
+});
