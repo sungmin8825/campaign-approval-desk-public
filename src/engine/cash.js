@@ -2,19 +2,21 @@
 const dates = require('../data/dates');
 const { HORIZON } = require('./policy');
 
-// 채권의 현재 결제 일수 — 결제조건 변경을 사건 순서대로 그 행의 현재 일수에 적용(재전망 검증도 이 값을 쓴다).
-// 미확정 연장 시나리오(R14)가 같은 채널·같은 기존 일수로 여럿이면 가장 불리한 것(toDays 최대) 하나로 본다 —
+// 채권의 현재 결제 일수 — 확정 결제조건 변경을 사건 순서대로 그 행의 현재 일수에 적용(재전망 검증도 이 값을 쓴다).
+// 미확정 연장 시나리오(R14 대안 계산에서만 overlays 에 섞인다)는 '그 채널의 결제 일수가 toDays 까지 늘 수 있다'는 후보:
+// 같은 채널의 열린 미확정 terms_change 중 toDays 최대값이 확정 반영 일수보다 크면 그 일수, 이하면 불리하지 않아 무시.
+// 후보는 기존 일수(fromDays)를 보지 않는다 — 다른 일수 확정(해소 아님)이 들어와도 열린 가능성이 사라지지 않게(G1),
 // 먼저 들어온 덜 불리한 요청이 뒤의 더 불리한 가능성을 지우지 못하게(입력 순서 무관, ar_shift adverseOnly 와 같은 원칙, E1).
 const isUnconfirmedTerms = (o) => o.kind === 'terms_change' && o.certainty === 'unconfirmed';
 function termsDaysOf(r, overlays) {
   let days = dates.diffDays(r.due_date, r.invoice_date);
+  let candidate = -Infinity;
   for (const t of overlays) {
-    if (t.kind !== 'terms_change' || r.channel_id !== t.channelId || days !== t.fromDays) continue;
-    days = isUnconfirmedTerms(t)
-      ? Math.max(...overlays.filter((o) => isUnconfirmedTerms(o) && o.channelId === t.channelId && o.fromDays === t.fromDays).map((o) => o.toDays))
-      : t.toDays;
+    if (t.kind !== 'terms_change' || r.channel_id !== t.channelId) continue;
+    if (isUnconfirmedTerms(t)) candidate = Math.max(candidate, t.toDays);
+    else if (days === t.fromDays) days = t.toDays;
   }
-  return days;
+  return Math.max(days, candidate);
 }
 
 // 채권의 현재 만기: 결제조건 변경(사건 순서대로 행의 현재 조건에 적용) → 만기 변경.

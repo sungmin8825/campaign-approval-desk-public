@@ -92,6 +92,10 @@ test('E1 가장 불리한 150 시나리오를 확정 90→150 으로 닫으면 �
   assert.deepEqual(s.scenarioOverlays.map((o) => o.toDays), [120]);
   assert.equal(s.judgments['PLAN-020'].effective.level, 2);
   assert.equal(check(s, D('PLAN-020', 'approve', 'masil_ceo')).code, 403);
+  // 남은 120 시나리오의 승인권자 영향(G1): 확정 150일 이하라 불리하지 않음 — 대안 = 확정 전망, 어떤 판정도 의존하지 않음
+  assert.deepEqual(uaEnds(s), s.route.windows.map((w) => w.end));
+  assert.deepEqual(Object.entries(s.judgments).filter(([, j]) => j.dependsOn.includes('unconfirmedAdverse')).map(([id]) => id), []);
+  assert.equal(s.judgments['PLAN-020'].effective.reasons.some((r) => r.rule === 'R14'), false);
 });
 
 // ---- 가짜 DOM 도구(review7_core 와 같은 것) ----

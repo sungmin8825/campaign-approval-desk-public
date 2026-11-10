@@ -200,6 +200,19 @@ test('Q3 Fable-v-core-b-NEW3 미확정 결제조건 변경을 같은 채널·일
   // 다른 일수로의 확정은 그 시나리오를 닫지 않는다
   const diff = run([OVERDUE, FEE_OK('monthly_after'), RF(TC(90, 120, 'unconfirmed')), RF(TC(90, 100, 'confirmed'))]);
   assert.equal(diff.scenarioOverlays.length, 1);
+  // 남은 시나리오의 승인권자 영향(G1): 확정 100일 위에서도 '120일까지 늘 수 있다'는 후보로 계속 평가 —
+  // 확정 100일이면 Masil 대표인 PLAN-019 가 120일 대안 때문에 그룹 CEO(R14), Masil 승인 403
+  const conf100 = run([OVERDUE, FEE_OK('monthly_after'), RF(TC(90, 100, 'confirmed'))]);
+  assert.equal(lv(conf100, 'PLAN-019'), 1);
+  assert.equal(lv(diff, 'PLAN-019'), 2);
+  assert.ok(uaDeps(diff).includes('PLAN-019'));
+  assert.equal(check(diff, D('PLAN-019', 'approve', 'masil_ceo')).code, 403);
+  assert.match(task(diff, UA_TASK).title, /PLAN-019/);
+  // 기존 일수를 지금 일수(100)로 넣은 미확정 100→120 과 같은 판정
+  const same = run([OVERDUE, FEE_OK('monthly_after'), RF(TC(90, 100, 'confirmed')), RF(TC(100, 120, 'unconfirmed'))]);
+  const levels = (s) => Object.fromEntries(Object.entries(s.judgments).map(([id, j]) => [id, j.effective.level]));
+  assert.deepEqual(levels(diff), levels(same));
+  assert.deepEqual(uaDeps(diff), uaDeps(same));
 });
 
 test('Q3 재무팀이 미확정 불리 정보 확인 작업을 완료하면 남은 시나리오를 모두 닫음, 새 시나리오가 오면 작업이 다시 열림', () => {
