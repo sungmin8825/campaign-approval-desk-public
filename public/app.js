@@ -58,8 +58,13 @@
   }
 
   // 작업 공간이 바뀌면(다른 탭 초기화 등) 이 화면에만 있던 임시 상태는 버린다.
+  // 고른 건은 새 상태에도 있으면 그대로 둔다(U2 — 같은 건을 다시 확인하게).
   function setData(s) {
-    if (data && data.meta.ws !== s.meta.ws) { parseResult = null; rfPreview = null; selected = null; rbRows = 1; }
+    if (data && data.meta.ws !== s.meta.ws) {
+      parseResult = null; rfPreview = null; rbRows = 1;
+      const still = selected && ((s.contract && s.contract.id === selected) || (s.plans || []).some((p) => p.id === selected));
+      if (!still) selected = null;
+    }
     data = s;
   }
 
@@ -184,6 +189,8 @@
   function contractOpen(c) { return ['received', 'pending', 'effect_unknown'].includes(c.status) || Boolean(c.flags && c.flags.elevate); }
   // 서버가 결정 가능 여부(decidable)를 주면 그것을, 없으면 지금 규칙으로
   const planDecidable = (p) => (typeof p.decidable === 'boolean' ? p.decidable : isOpen(p));
+  // 결정에 필요한 권한: 서버 needLevel(보류 최고 권한 반영, U1), 없으면 판정 level·동결 보류 권한으로
+  const planNeed = (p) => (typeof p.needLevel === 'number' ? p.needLevel : Math.max(p.judgment.effective.level, p.flags && p.flags.heldFrozen && p.heldLevel != null ? p.heldLevel : -1));
   const contractDecidable = (c) => (typeof c.decidable === 'boolean' ? c.decidable : contractOpen(c));
 
   // 판정 변경 표시: 승인권자가 바뀔 때만 화살표, 같으면 '사실 변경'
@@ -218,7 +225,8 @@
     const items = [];
     for (const p of data.plans) {
       if (!planDecidable(p)) continue;
-      if (inboxScope === 'all' || p.judgment.effective.level === lv) items.push({ kind: 'plan', id: p.id, lv: p.judgment.effective.level, due: p.operatingDeadline });
+      const need = planNeed(p);
+      if (inboxScope === 'all' || need === lv) items.push({ kind: 'plan', id: p.id, lv: need, due: p.operatingDeadline });
     }
     const c = data.contract;
     if (contractDecidable(c) && (inboxScope === 'all' || c.judgment.effective.level === lv)) items.unshift({ kind: 'contract', id: c.id, lv: c.judgment.effective.level, due: c.facts.noticeDeadline });
@@ -411,8 +419,8 @@
       factRow('이 캠페인 실적', `실질 ROAS ${num(p.campaignPerf.realRoas)} · 반품률 ${pct(p.campaignPerf.returnRate)}`, '<span class="b calc">표본</span>'),
     ].join('');
     const decidable = planDecidable(p);
-    // 상위자가 보류로 동결한 확정 건은 보류권자 이상만 풀 수 있다(서버와 같은 기준)
-    const need = Math.max(j.effective.level, p.flags && p.flags.heldFrozen && p.heldLevel != null ? p.heldLevel : -1);
+    // 걸린 보류의 최고 권한 이상만 결정할 수 있다(서버 needLevel 과 같은 기준, U4)
+    const need = planNeed(p);
     const canDecide = AUTH[role] != null && AUTH[role] >= need && decidable;
     const termsTag = (a) => (a.termsRev != null && p.termsRev != null ? ` · ${a.termsRev === p.termsRev ? '현재 조건' : '이전 조건'}` : '');
     // 확정기한 경과 기록도 결재 이력에(변경안을 재승인하지 않은 채 자동확정된 건은 따로 표시)
@@ -423,13 +431,13 @@
     return `
       <div class="card">
         <h3>${esc(p.id)} · <span class="st">${statusText(p)}</span> ${flagBadges(p)}</h3>
-        <div>필요 승인권자 ${lvBadge(j.effective.level)} <span class="muted">판정 v${j.version}</span>${j.base.level !== j.effective.level ? ` <span class="muted">(기본 가정만 보면 ${LV[j.base.level]})</span>` : ''}</div>
+        <div>필요 승인권자 ${lvBadge(j.effective.level)} <span class="muted">판정 v${j.version}</span>${j.base.level !== j.effective.level ? ` <span class="muted">(기본 가정만 보면 ${LV[j.base.level]})</span>` : ''}${need > j.effective.level ? ` <span class="b warn">보류 권한 ${esc(LV[need])} 이상만 결정</span>` : ''}</div>
         ${judgmentChange(j, true)}${reasonsList(j)}
         <table class="facts">${facts}</table>
         ${sensitivity(j)}
         ${approvals ? `<h3>결재 이력</h3>${approvals}` : ''}
         ${memoBlock(p, decidable)}
-        ${canDecide ? decisionForm(p.id, false, p) : `<p class="muted">${AUTH[role] == null ? '이 역할은 결재 권한이 없어요. 의견을 남길 수 있어요.' : decidable ? `이 건은 ${LV[j.effective.level]} 결재 대상이에요.` : '결정이 끝난 건이에요.'}</p>`}
+        ${canDecide ? decisionForm(p.id, false, p) : `<p class="muted">${AUTH[role] == null ? '이 역할은 결재 권한이 없어요. 의견을 남길 수 있어요.' : decidable ? `이 건은 ${LV[need]} 결재 대상이에요.${need > j.effective.level ? ` <span class="muted">(보류한 결재권자 이상만 결정할 수 있어요 — 판정 승인권자 ${esc(LV[j.effective.level])})</span>` : ''}` : '결정이 끝난 건이에요.'}</p>`}
         ${opinionsBlock(p.opinions, p.id)}
       </div>`;
   }
@@ -625,11 +633,46 @@
     });
   }
 
+  // 열린 미확정 시나리오(seq 가 있는 것만, 같은 seq 는 한 줄) — 확정 입력이 해소할 대상 고르기(U3)
+  function openScenarios() {
+    const seen = new Map();
+    for (const o of (data.cash && data.cash.scenarioOverlays) || []) {
+      if (o.seq == null) continue;
+      if (!seen.has(o.seq)) seen.set(o.seq, []);
+      seen.get(o.seq).push(o);
+    }
+    return Array.from(seen.entries()).map(([seq, list]) => ({ seq, list }));
+  }
+  function scenarioText(o) {
+    if (o.kind === 'terms_change') return `${o.channelId || ''} 결제조건 ${o.fromDays}일 → ${o.toDays}일`;
+    if (o.kind === 'ar_shift') return `매출채권 ${(o.arIds || []).join(', ')} 만기 ${o.toDate || ''}`;
+    return `${o.kind === 'inflow' ? '유입' : '유출'} ${o.date || ''} ${won(o.amountKrw)}`;
+  }
+  function resolvesRow() {
+    const sc = openScenarios();
+    if (!sc.length) return '';
+    const items = sc.map(({ seq, list }) => `<label><input type="checkbox" id="rfRes-${esc(seq)}" data-res="${esc(seq)}"> ${list.map((o) => `${esc(o.label || '')} <span class="muted">${esc(scenarioText(o))}</span>`).join(' · ')} <span class="muted">#${esc(seq)}</span></label>`).join('');
+    return `<div class="formrow checks" id="rfResRow"><b>이 확정 입력이 해소하는 미확정 정보</b>${items}<span class="muted">고르지 않으면 같은 항목(금액·날짜, 결제조건은 채널·일수)이 같은 시나리오만 자동으로 닫혀요.</span></div>`;
+  }
+  // 확실성 '확정'일 때만 해소 목록을 보이고 쓴다
+  function rfResRows() {
+    const row = $('#rfResRow');
+    if (!row) return;
+    const on = Boolean($('#rfCert') && $('#rfCert').value === 'confirmed');
+    row.hidden = !on;
+    for (const { seq } of openScenarios()) { const el = $(`#rfRes-${seq}`); if (el) el.disabled = !on; }
+  }
+  function chosenResolves() {
+    return openScenarios().map((x) => x.seq).filter((seq) => { const el = $(`#rfRes-${seq}`); return Boolean(el && el.checked); });
+  }
+
   function describeChange(c) {
     const cert = c.certainty === 'unconfirmed' ? '미확정' : '확정';
-    if (c.kind === 'terms_change') return `${c.channelId} 결제조건 ${c.fromDays}일 → ${c.toDays}일 · ${cert}`;
+    const res = (c.resolves || []).map((seq) => { const x = openScenarios().find((o) => o.seq === seq); return `${x ? x.list.map((o) => o.label || scenarioText(o)).join(' · ') : ''} #${seq}`; });
+    const tail = res.length ? ` · 해소: ${res.join(', ')}` : '';
+    if (c.kind === 'terms_change') return `${c.channelId} 결제조건 ${c.fromDays}일 → ${c.toDays}일 · ${cert}${tail}`;
     const src = { operating: '영업 회수', group_support: '그룹 지원', finance: '재무팀' }[c.source] || c.source;
-    return `${c.kind === 'outflow' ? '추가 유출' : '추가 유입'} ${c.date} ${won(c.amountKrw)} · 출처 ${src} · ${cert}`;
+    return `${c.kind === 'outflow' ? '추가 유출' : '추가 유입'} ${c.date} ${won(c.amountKrw)} · 출처 ${src} · ${cert}${tail}`;
   }
 
   function rfPreviewHtml() {
@@ -643,6 +686,7 @@
         <li>하회 구간: ${win(pv.windowsBefore)} → <b>${win(pv.windowsAfter)}</b></li>
         <li>승인권자가 바뀌는 건: <b>${pv.changed.length}건</b>${pv.changed.length ? ` — ${pv.changed.slice(0, 8).map((x) => `${esc(x.id)} ${LV[x.from]}→${LV[x.to]}`).join(', ')}${pv.changed.length > 8 ? ' 외' : ''}` : ''}</li>
         ${(pv.rejected || []).map((x) => `<li><span class="b bad">${esc(x.rule)} 반영 거부</span> ${esc(x.reason)} — 전망에 넣지 않고 기록만 해요</li>`).join('')}
+        ${(pv.closedScenarios || []).map((x) => `<li><span class="b asm">해소</span> 미확정 정보 ${esc((x.scenario && (x.scenario.label || x.scenario.kind)) || '')} 닫힘 — ${esc(x.reason || '')} <span class="muted">#${esc(x.scenario && x.scenario.seq != null ? x.scenario.seq : x.seq)}</span></li>`).join('')}
         ${(pv.newTasks || []).map((t) => `<li>새 작업: ${esc(t)}</li>`).join('')}
       </ul>`;
       if (r.gone) out += '<p><span class="b bad">하회 구간이 사라져요</span> 그룹 CEO 상신 대상이 줄어드는 입력이라 근거를 꼭 적어 주세요.</p>';
@@ -733,6 +777,7 @@
         <div class="formrow" data-kinds="outflow inflow"><label>날짜</label><input id="rfDate" type="date" min="${HORIZON.start}" max="${HORIZON.end}" required value="2026-07-24"><label>금액(원)</label><input id="rfAmt" type="number" min="1" max="${MAX_KRW}" step="1" required placeholder="예: 500000000"></div>
         <div class="formrow" data-kinds="inflow"><label>유입 출처</label><select id="rfSource"><option value="operating">영업 회수</option><option value="group_support">그룹 지원</option></select></div>
         <div class="formrow"><label>확실성</label><select id="rfCert" required><option value="">골라 주세요</option><option value="confirmed">확정</option><option value="unconfirmed">미확정</option></select><input id="rfLabel" maxlength="200" placeholder="설명(근거)" style="flex:1"></div>
+        ${resolvesRow()}
         <div class="actions" data-gate="reforecast"></div>
         </div>
         <div id="rfPreviewBox">${rfPreviewHtml()}</div>
@@ -825,6 +870,7 @@
     if (tab === 'events') fillAssumptionValues();
     if (kept) restoreInputs(kept);
     rfKindRows();
+    rfResRows();
     refreshGates();
   }
 
@@ -954,6 +1000,8 @@
       } else {
         change = { kind: k, date: $('#rfDate').value, amountKrw: n('#rfAmt'), certainty: cert, source: k === 'inflow' ? $('#rfSource').value : 'finance', label: label || (k === 'outflow' ? '추가 유출' : '추가 유입') };
       }
+      // 확정 입력이 해소하는 미확정 시나리오를 골랐으면 그 seq 를 함께(고르지 않으면 서버 자동 규칙)
+      if (cert === 'confirmed') { const resolves = chosenResolves(); if (resolves.length) change.resolves = resolves; }
       const payload = { changes: [change] };
       const res = await post('/api/preview', { type: 'finance.reforecast', actor: role, payload }, form);
       if (!res) return;
@@ -1014,6 +1062,7 @@
     if (id === 'inboxScope') { inboxScope = ev.target.value; selected = null; render(); return; }
     if (id === 'asKey') fillAssumptionValues();
     if (id === 'rfKind') rfKindRows();
+    if (id === 'rfCert') rfResRows();
     if (['rpTarget', 'asKey', 'asConf', 'pcRes'].includes(id)) refreshGates();
     invalidateRf(ev.target);
   });

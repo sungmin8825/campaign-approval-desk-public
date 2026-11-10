@@ -20,6 +20,16 @@ function decidable(state, id) {
   return OPEN.has(p.status) || Boolean(p.flags.elevate || p.flags.amended || (settled && p.flags.heldFrozen));
 }
 
+// 결정에 필요한 권한(U1): 걸린 보류의 최고 권한(heldLevel)이 판정보다 높으면 그 권한 — 확정 건은 동결(heldFrozen)일 때만,
+// 미확정 건(결재대기·보류·승인·조건부)은 heldLevel 이 있으면(엔진 C1). 그 밖에는 판정 level.
+const HELD_OPEN = new Set(['pending', 'hold', 'approved', 'conditional']);
+function needLevel(p, level) {
+  if (p.heldLevel == null) return level;
+  const settled = p.status === 'confirmed' || p.status === 'auto_confirmed';
+  const held = settled ? Boolean(p.flags && p.flags.heldFrozen) : HELD_OPEN.has(p.status);
+  return held ? Math.max(level, p.heldLevel) : level;
+}
+
 function judgmentView(j) {
   return {
     version: j.version,
@@ -84,6 +94,7 @@ function view(state, meta = {}) {
       committed: p.committed || null,
       reviewFloor: p.reviewFloor == null ? null : p.reviewFloor,
       heldLevel: p.heldLevel == null ? null : p.heldLevel,
+      needLevel: needLevel(p, j.effective.level),
       bundleId: p.bundleId,
       status: p.status,
       // 낡음(재판정 필요)은 결재대기·보류 건에만 의미가 있다 — 확정·거절 건에는 표시하지 않는다(사본, 상태 원본은 그대로)
@@ -132,7 +143,7 @@ function view(state, meta = {}) {
   };
 
   const pendingByLevel = { 0: 0, 1: 0, 2: 0 };
-  for (const p of plans) if (p.decidable) pendingByLevel[p.judgment.effective.level] += 1;
+  for (const p of plans) if (p.decidable) pendingByLevel[p.needLevel] += 1;
   if (contract.decidable) pendingByLevel[cj.effective.level] += 1;
 
   // 묶음 총액: 원 상신액(보존) · 현재 요청 합계(거절 제외) · 통제 총액(R15, 엔진 계산값)을 따로 준다
@@ -166,6 +177,13 @@ function view(state, meta = {}) {
       overlays: state.overlays,
       rejected: state.rejected,
       closedScenarios: state.closedScenarios || [],
+      // 열린 미확정 시나리오(U3) — 확정 입력이 해소할 대상을 고르게 seq 와 식별 정보만 사본으로
+      scenarioOverlays: (state.scenarioOverlays || []).map((o) => ({
+        seq: o.seq == null ? null : o.seq, kind: o.kind, date: o.date || null, amountKrw: o.amountKrw == null ? null : o.amountKrw,
+        label: o.label || null, certainty: o.certainty || 'unconfirmed',
+        channelId: o.channelId || null, fromDays: o.fromDays == null ? null : o.fromDays, toDays: o.toDays == null ? null : o.toDays,
+        arIds: o.arIds ? [...o.arIds] : null, toDate: o.toDate || null,
+      })),
     },
     plans,
     contract,

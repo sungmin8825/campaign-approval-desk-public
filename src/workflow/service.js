@@ -91,6 +91,8 @@ function previewImpact(baseline, events, candidate) {
     statusChanged,
     contract: { from: before.contract.status, to: after.contract.status },
     rejected: after.rejected.slice(before.rejected.length),
+    // 이 입력으로 닫히는 미확정 시나리오(U3 — 고른 해소 대상·서버 자동 규칙 결과를 반영 전에 보여 준다)
+    closedScenarios: (after.closedScenarios || []).slice((before.closedScenarios || []).length),
     newTasks: after.tasks.filter((t) => !beforeTasks.has(t.id)).map((t) => t.title).slice(0, 10),
     bizDate: { from: before.bizDate, to: after.bizDate },
     alreadyConservative,
