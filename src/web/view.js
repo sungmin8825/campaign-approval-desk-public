@@ -2,8 +2,18 @@
 const { compareOfficial } = require('../engine/forecastCompare');
 const { ASSUMPTION_INFO, ALTERNATIVES, AUTH_LABEL, ROLE_LABEL, DEFAULT_POLICY } = require('../engine/policy');
 const { CONTRACT_ID, CONTRACT_FACTS } = require('../workflow/contract');
+const { BUNDLE_ID } = require('../workflow/project');
 
 const OPEN = new Set(['pending', 'hold']);
+const CONTRACT_OPEN = new Set(['received', 'pending', 'effect_unknown']);
+
+// 지금 결재(결정)할 수 있는 건인가 — 메모 생성·결정 양식·대기 수가 같은 기준을 쓴다.
+function decidable(state, id) {
+  if (id === CONTRACT_ID) return CONTRACT_OPEN.has(state.contract.status);
+  const p = state.plans[id];
+  if (!p) return false;
+  return OPEN.has(p.status) || Boolean(p.flags.elevate || p.flags.amended);
+}
 
 function judgmentView(j) {
   return {
@@ -30,6 +40,11 @@ function view(state, meta = {}) {
   const campaigns = Object.fromEntries(raw.campaigns.map((c) => [c.campaign_id, c]));
   const infName = Object.fromEntries(raw.influencers.map((i) => [i.influencer_id, i.influencer_name]));
   const memoFor = (id, v) => (state.aiMemos[id] || {})[v] || null;
+  // 판정이 바뀌기 전 버전의 가장 최근 메모(화면에 '이전 판정(vN) 메모'로)
+  const previousMemoFor = (id, v) => {
+    const olds = Object.values(state.aiMemos[id] || {}).filter((m) => m.judgmentVersion < v);
+    return olds.length ? olds.reduce((a, b) => (b.judgmentVersion > a.judgmentVersion || (b.judgmentVersion === a.judgmentVersion && b.seq > a.seq) ? b : a)) : null;
+  };
 
   const plans = Object.entries(state.plans).map(([id, p]) => {
     const c = campaigns[p.campaign_id];
@@ -53,7 +68,9 @@ function view(state, meta = {}) {
       original: p.original,
       bundleId: p.bundleId,
       status: p.status,
-      flags: p.flags,
+      // 낡음(재판정 필요)은 결재대기·보류 건에만 의미가 있다 — 확정·거절 건에는 표시하지 않는다(사본, 상태 원본은 그대로)
+      flags: { ...p.flags, stale: Boolean(p.flags.stale) && OPEN.has(p.status) },
+      decidable: decidable(state, id),
       approvals: p.approvals,
       conditions: p.conditions,
       agreement: p.agreement,
@@ -64,6 +81,7 @@ function view(state, meta = {}) {
       underContract: c.influencer_id === CONTRACT_FACTS.influencerId,
       opinions: state.opinions.filter((o) => o.itemId === id),
       memo: memoFor(id, j.version),
+      previousMemo: previousMemoFor(id, j.version),
       log: p.log,
     };
   });
@@ -82,21 +100,40 @@ function view(state, meta = {}) {
     notices: c.notices || [],
     conditions: c.conditions,
     flags: c.flags,
+    counter: c.counter || null,
+    lateNotice: Boolean(c.flags.lateNotice),
+    decidable: decidable(state, CONTRACT_ID),
     approvals: c.approvals || [],
     judgment: judgmentView(cj),
     opinions: state.opinions.filter((o) => o.itemId === CONTRACT_ID),
     memo: memoFor(CONTRACT_ID, cj.version),
+    previousMemo: previousMemoFor(CONTRACT_ID, cj.version),
     log: c.log,
   };
 
   const pendingByLevel = { 0: 0, 1: 0, 2: 0 };
-  for (const p of plans) if (OPEN.has(p.status) || p.flags.elevate) pendingByLevel[p.judgment.effective.level] += 1;
-  if (['received', 'pending', 'effect_unknown'].includes(c.status)) pendingByLevel[cj.effective.level] += 1;
+  for (const p of plans) if (p.decidable) pendingByLevel[p.judgment.effective.level] += 1;
+  if (contract.decidable) pendingByLevel[cj.effective.level] += 1;
+
+  // 묶음 총액: 원 상신액(보존) · 현재 요청 합계(거절 제외) · 통제 총액(R15, 엔진 계산값)을 따로 준다
+  const live = (ids) => ids.reduce((sum, pid) => sum + (state.plans[pid] && state.plans[pid].status !== 'rejected' ? state.plans[pid].requested_budget_krw : 0), 0);
+  const control = (state.route && state.route.bundleControl) || {};
+  const bundleSummary = {
+    originalTotal: state.bundles[BUNDLE_ID].total,
+    currentTotal: live(Object.keys(state.plans)),
+    bundles: Object.values(state.bundles).map((b) => ({
+      id: b.id,
+      root: b.root || BUNDLE_ID,
+      submittedTotal: b.total,
+      currentTotal: live(b.planIds),
+      controlTotal: control[b.id] != null ? control[b.id] : b.total,
+    })),
+  };
 
   const cashDays = state.route.cash.days.map((d) => ({ date: d.date, closing: d.closing, inflow: d.inflow, outflow: d.outflow, business: d.business }));
 
   return {
-    meta: { bizDate: state.bizDate, seq: state.seq, horizon: { start: '2026-07-01', end: '2026-09-30' }, ...meta },
+    meta: { bizDate: state.bizDate, seq: state.seq, horizon: { start: '2026-07-01', end: '2026-09-30' }, ws: null, ...meta },
     labels: { auth: AUTH_LABEL, roles: ROLE_LABEL },
     cash: {
       opening: state.route.cash.opening,
@@ -112,6 +149,7 @@ function view(state, meta = {}) {
     plans,
     contract,
     bundles: Object.values(state.bundles),
+    bundleSummary,
     tasks: state.tasks,
     gaps: state.gaps,
     warnings: state.warnings,
@@ -125,15 +163,18 @@ function view(state, meta = {}) {
     history: state.history.slice(-80),
     counts: {
       pendingByLevel,
-      stale: plans.filter((p) => p.flags.stale && OPEN.has(p.status)).length,
+      stale: plans.filter((p) => p.flags.stale).length,
       dependent: plans.filter((p) => p.judgment.dependsOn.length > 0).length,
       violations: plans.filter((p) => p.flags.violation).length,
       blocked: plans.filter((p) => p.flags.blocked).length,
       elevate: plans.filter((p) => p.flags.elevate).length,
+      amended: plans.filter((p) => p.flags.amended).length,
+      // 상황판 카드용: 통제위반·집행차단·권한상향·변경재승인 중 하나라도 있는 기안 수(한 건을 두 번 세지 않음)
+      flagged: plans.filter((p) => p.flags.violation || p.flags.blocked || p.flags.elevate || p.flags.amended).length,
       openGaps: state.gaps.filter((g) => g.status === 'open').length,
       openTasks: state.tasks.filter((t) => ['open', 'in_progress', 'overdue'].includes(t.status)).length,
     },
   };
 }
 
-module.exports = { view };
+module.exports = { view, decidable };

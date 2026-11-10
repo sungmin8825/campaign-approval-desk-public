@@ -4,6 +4,16 @@ const path = require('node:path');
 const crypto = require('node:crypto');
 
 const DEFAULT_ROOT = path.join(__dirname, '..', '..', '01_참가자_배포용', '04_원본데이터');
+// 원본 폴더는 RAW_DATA_DIR 로 바꿀 수 있다(압축을 다른 곳에 풀었거나 폴더 이름이 깨진 경우).
+const rawRoot = () => process.env.RAW_DATA_DIR || DEFAULT_ROOT;
+
+// 원본 폴더가 없으면 스택트레이스 대신 안내 한 줄을 남기고 종료한다.
+function ensureRoot(rootDir) {
+  if (fs.existsSync(rootDir)) return;
+  console.error(`원본 폴더를 찾지 못했어요: ${rootDir}`);
+  console.error('압축을 다시 풀었는지(한글 폴더 이름) 확인하거나 RAW_DATA_DIR 에 04_원본데이터 폴더 경로를 넣어 주세요.');
+  process.exit(1);
+}
 
 const FILES = {
   cashDaily: '02_masil/financials/fin_cash_daily_ms.csv',
@@ -43,7 +53,8 @@ function parseCsv(text) {
   return rows;
 }
 
-function loadRaw(rootDir = DEFAULT_ROOT) {
+function loadRaw(rootDir = rawRoot()) {
+  ensureRoot(rootDir);
   const raw = {};
   for (const [key, rel] of Object.entries(FILES)) {
     raw[key] = parseCsv(fs.readFileSync(path.join(rootDir, rel), 'utf8'));
@@ -52,7 +63,8 @@ function loadRaw(rootDir = DEFAULT_ROOT) {
   return raw;
 }
 
-function rawChecksum(rootDir = DEFAULT_ROOT) {
+function rawChecksum(rootDir = rawRoot()) {
+  ensureRoot(rootDir);
   const h = crypto.createHash('sha256');
   for (const rel of Object.values(FILES).sort()) {
     h.update(rel);
