@@ -44,6 +44,7 @@ test('결정 제출 → 상태 반영, 다른 작업 공간은 그대로', async
     const res = await post(base, a.cookie, '/api/events', {
       type: 'decision.made', actor: 'group_ceo', requestKey: 'api-1',
       payload: { itemId: 'PLAN-001', decision: 'approve', judgmentVersion: plan.judgment.version, reason: '실질 성과 확인' },
+      expectedWs: a.body.meta.ws,
     });
     assert.equal(res.r.status, 200);
     assert.equal(res.body.state.plans.find((p) => p.id === 'PLAN-001').status, 'approved');
@@ -56,7 +57,7 @@ test('결정 제출 → 상태 반영, 다른 작업 공간은 그대로', async
 test('잘못된 사건은 422 와 이유, 기록 안 됨', async () => {
   await withServer(async (base) => {
     const a = await getState(base);
-    const res = await post(base, a.cookie, '/api/events', { type: 'clock.advanced', actor: 'finance', requestKey: 'api-2', payload: { to: '2026-06-01' } });
+    const res = await post(base, a.cookie, '/api/events', { type: 'clock.advanced', actor: 'finance', requestKey: 'api-2', payload: { to: '2026-06-01' }, expectedWs: a.body.meta.ws });
     assert.equal(res.r.status, 422);
     assert.match(res.body.error, /앞으로만/);
     assert.equal((await getState(base, a.cookie)).body.meta.seq, 0);
@@ -66,7 +67,7 @@ test('잘못된 사건은 422 와 이유, 기록 안 됨', async () => {
 test('초기화 → 새 작업 공간, 처음 상태', async () => {
   await withServer(async (base) => {
     const a = await getState(base);
-    await post(base, a.cookie, '/api/events', { type: 'clock.advanced', actor: 'finance', requestKey: 'api-3', payload: { to: '2026-07-18' } });
+    await post(base, a.cookie, '/api/events', { type: 'clock.advanced', actor: 'finance', requestKey: 'api-3', payload: { to: '2026-07-18' }, expectedWs: a.body.meta.ws });
     const r = await fetch(`${base}/api/workspace/reset`, { method: 'POST', headers: { cookie: a.cookie } });
     const cookie = cookieOf(r);
     assert.notEqual(cookie, a.cookie);
@@ -90,15 +91,15 @@ test('AI 판단 메모 생성 → ai.memo 사건 기록, 현재 판정 버전에
   await withServer(async (base) => {
     const a = await getState(base);
     const plan = a.body.plans.find((p) => p.id === 'PLAN-001');
-    const res = await post(base, a.cookie, '/api/items/PLAN-001/memo', { judgmentVersion: plan.judgment.version, requestKey: 'memo-1' });
+    const res = await post(base, a.cookie, '/api/items/PLAN-001/memo', { judgmentVersion: plan.judgment.version, requestKey: 'memo-1', expectedWs: a.body.meta.ws });
     assert.equal(res.r.status, 200);
     const memo = res.body.state.plans.find((p) => p.id === 'PLAN-001').memo;
     assert.equal(memo.mode, 'template');
     assert.equal(memo.valid, true);
     assert.match(memo.text, /18,962,703원/);
-    const stale = await post(base, a.cookie, '/api/items/PLAN-001/memo', { judgmentVersion: 999, requestKey: 'memo-2' });
+    const stale = await post(base, a.cookie, '/api/items/PLAN-001/memo', { judgmentVersion: 999, requestKey: 'memo-2', expectedWs: a.body.meta.ws });
     assert.equal(stale.r.status, 409);
-    const missing = await post(base, a.cookie, '/api/items/toString/memo', { judgmentVersion: 1, requestKey: 'memo-3' });
+    const missing = await post(base, a.cookie, '/api/items/toString/memo', { judgmentVersion: 1, requestKey: 'memo-3', expectedWs: a.body.meta.ws });
     assert.equal(missing.r.status, 404);
   });
 });
@@ -113,9 +114,9 @@ test('AI 호출 상한을 넘으면 템플릿으로 대체하고 사유(daily_li
     const a = await getState(base);
     assert.equal(a.body.meta.aiMode, 'ai');
     const v = a.body.plans.find((p) => p.id === 'PLAN-001').judgment.version;
-    const first = await post(base, a.cookie, '/api/items/PLAN-001/memo', { judgmentVersion: v, requestKey: 'lim-1' });
+    const first = await post(base, a.cookie, '/api/items/PLAN-001/memo', { judgmentVersion: v, requestKey: 'lim-1', expectedWs: a.body.meta.ws });
     assert.equal(first.body.memo.mode, 'ai');
-    const second = await post(base, a.cookie, '/api/items/PLAN-001/memo', { judgmentVersion: v, requestKey: 'lim-2' });
+    const second = await post(base, a.cookie, '/api/items/PLAN-001/memo', { judgmentVersion: v, requestKey: 'lim-2', expectedWs: a.body.meta.ws });
     assert.equal(second.body.memo.mode, 'template');
     assert.equal(second.body.memo.aiError, 'daily_limit');
     assert.equal(calls, 1);
@@ -135,7 +136,7 @@ test('자유 문장 해석 → 미리보기(반영 전), ai.parse 기록, 확인
   const base = `http://127.0.0.1:${server.address().port}`;
   try {
     const a = await getState(base);
-    const res = await post(base, a.cookie, '/api/parse', { text: '재무팀: 연체 매입채무는 7/1 에 모두 지급했음', requestKey: 'parse-1' });
+    const res = await post(base, a.cookie, '/api/parse', { text: '재무팀: 연체 매입채무는 7/1 에 모두 지급했음', requestKey: 'parse-1', expectedWs: a.body.meta.ws });
     assert.equal(res.r.status, 200);
     assert.equal(res.body.parse.event.type, 'assumption.changed');
     assert.deepEqual(res.body.parse.errors, []);
@@ -146,13 +147,13 @@ test('자유 문장 해석 → 미리보기(반영 전), ai.parse 기록, 확인
     assert.equal(res.body.state.cash.windows[0].end, '2026-08-21');
     // 반영은 서버에 기록된 해석 그대로(클라이언트가 내용을 바꿔 보낼 수 없음)
     assert.equal(res.body.parseSeq, 1);
-    const applied = await post(base, a.cookie, `/api/parse/${res.body.parseSeq}/apply`, {});
+    const applied = await post(base, a.cookie, `/api/parse/${res.body.parseSeq}/apply`, { expectedWs: a.body.meta.ws });
     assert.equal(applied.r.status, 200);
     assert.equal(applied.body.state.cash.windows[0].end, '2026-08-28');
     assert.equal(applied.body.state.history.filter((h) => h.kind === 'event').pop().sourceKind, '면접입력(AI 해석)');
-    const again = await post(base, a.cookie, `/api/parse/${res.body.parseSeq}/apply`, {});
+    const again = await post(base, a.cookie, `/api/parse/${res.body.parseSeq}/apply`, { expectedWs: a.body.meta.ws });
     assert.equal(again.r.status, 409);
-    const empty = await post(base, a.cookie, '/api/parse', { text: '   ', requestKey: 'parse-2' });
+    const empty = await post(base, a.cookie, '/api/parse', { text: '   ', requestKey: 'parse-2', expectedWs: a.body.meta.ws });
     assert.equal(empty.r.status, 422);
   } finally {
     await new Promise((r) => server.close(r));
@@ -163,9 +164,9 @@ test('R2-8 일반 사건 API 로 AI 기록·시스템 사건·AI 해석 출처�
   await withServer(async (base) => {
     const a = await getState(base);
     const memo = { itemId: 'PLAN-001', judgmentVersion: 1, text: '위조', mode: 'ai', valid: true, recommendation: 'approve' };
-    assert.equal((await post(base, a.cookie, '/api/events', { type: 'ai.memo', actor: 'system', payload: memo, requestKey: 'f1' })).r.status, 403);
-    assert.equal((await post(base, a.cookie, '/api/events', { type: 'ai.memo', actor: 'marketing', payload: memo, requestKey: 'f2' })).r.status, 403);
-    const op = await post(base, a.cookie, '/api/events', { type: 'opinion.added', actor: 'marketing', payload: { itemId: 'PLAN-001', text: '의견' }, requestKey: 'f3', sourceKind: '면접입력(AI 해석)' });
+    assert.equal((await post(base, a.cookie, '/api/events', { type: 'ai.memo', actor: 'system', payload: memo, requestKey: 'f1', expectedWs: a.body.meta.ws })).r.status, 403);
+    assert.equal((await post(base, a.cookie, '/api/events', { type: 'ai.memo', actor: 'marketing', payload: memo, requestKey: 'f2', expectedWs: a.body.meta.ws })).r.status, 403);
+    const op = await post(base, a.cookie, '/api/events', { type: 'opinion.added', actor: 'marketing', payload: { itemId: 'PLAN-001', text: '의견' }, requestKey: 'f3', sourceKind: '면접입력(AI 해석)', expectedWs: a.body.meta.ws });
     assert.equal(op.r.status, 200);
     assert.equal(op.body.state.history.filter((h) => h.kind === 'event').pop().sourceKind, '면접입력');
   });
@@ -192,9 +193,9 @@ test('R2-7 AI 해석 뒤 다른 변경이 먼저 반영되면 옛 해석은 반�
   const base = `http://127.0.0.1:${server.address().port}`;
   try {
     const a = await getState(base);
-    const res = await post(base, a.cookie, '/api/parse', { text: '재무 의견 남김', requestKey: 'p1' });
-    await post(base, a.cookie, '/api/events', { type: 'clock.advanced', actor: 'finance', payload: { to: '2026-07-02' }, requestKey: 'c1' });
-    const applied = await post(base, a.cookie, `/api/parse/${res.body.parseSeq}/apply`, {});
+    const res = await post(base, a.cookie, '/api/parse', { text: '재무 의견 남김', requestKey: 'p1', expectedWs: a.body.meta.ws });
+    await post(base, a.cookie, '/api/events', { type: 'clock.advanced', actor: 'finance', payload: { to: '2026-07-02' }, requestKey: 'c1', expectedWs: a.body.meta.ws });
+    const applied = await post(base, a.cookie, `/api/parse/${res.body.parseSeq}/apply`, { expectedWs: a.body.meta.ws });
     assert.equal(applied.r.status, 409);
   } finally {
     await new Promise((r) => server.close(r));

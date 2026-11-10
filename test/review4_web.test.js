@@ -208,10 +208,10 @@ test('F#24 같은 출처·역프록시(AXHub) 뒤 정상 요청은 막지 않는
     let i = 0;
     for (const h of pass) {
       i += 1;
-      const r = await raw(port, 'POST', '/api/events', { ...json, ...h }, JSON.stringify(opinionEv(`ok${i}`)));
+      const r = await raw(port, 'POST', '/api/events', { ...json, ...h }, JSON.stringify({ ...opinionEv(`ok${i}`), expectedWs: a.body.meta.ws }));
       assert.equal(r.status, 200, JSON.stringify(h));
     }
-    const bad = await raw(port, 'POST', '/api/events', { ...json, host: '127.0.0.1:3000', 'x-forwarded-host': 'app-7gag.axhub.app', origin: 'https://evil.example' }, JSON.stringify(opinionEv('bad1')));
+    const bad = await raw(port, 'POST', '/api/events', { ...json, host: '127.0.0.1:3000', 'x-forwarded-host': 'app-7gag.axhub.app', origin: 'https://evil.example' }, JSON.stringify({ ...opinionEv('bad1'), expectedWs: a.body.meta.ws }));
     assert.equal(bad.status, 403);
     // GET 은 막지 않는다(상태 조회)
     const g = await raw(port, 'GET', '/api/state', { cookie: a.cookie, 'sec-fetch-site': 'cross-site' });
@@ -273,12 +273,12 @@ test('F#15 requestKey 는 1~128자 글자 — 아니면 422(DB 색인 한도 500
   await withServer(async (base) => {
     const a = await getState(base);
     const long = 'k'.repeat(129);
-    assert.equal((await post(base, a.cookie, '/api/events', opinionEv(long))).r.status, 422);
-    assert.equal((await post(base, a.cookie, '/api/events', { ...opinionEv('x'), requestKey: 12345 })).r.status, 422);
-    assert.equal((await post(base, a.cookie, '/api/events', opinionEv('k'.repeat(128)))).r.status, 200);
+    assert.equal((await post(base, a.cookie, '/api/events', { ...opinionEv(long), expectedWs: a.body.meta.ws })).r.status, 422);
+    assert.equal((await post(base, a.cookie, '/api/events', { ...opinionEv('x'), requestKey: 12345, expectedWs: a.body.meta.ws })).r.status, 422);
+    assert.equal((await post(base, a.cookie, '/api/events', { ...opinionEv('k'.repeat(128)), expectedWs: a.body.meta.ws })).r.status, 200);
     const v = a.body.plans.find((p) => p.id === 'PLAN-001').judgment.version;
-    assert.equal((await post(base, a.cookie, '/api/items/PLAN-001/memo', { judgmentVersion: v, requestKey: long })).r.status, 422);
-    assert.equal((await post(base, a.cookie, '/api/parse', { text: '문장', requestKey: long })).r.status, 422);
+    assert.equal((await post(base, a.cookie, '/api/items/PLAN-001/memo', { judgmentVersion: v, requestKey: long, expectedWs: a.body.meta.ws })).r.status, 422);
+    assert.equal((await post(base, a.cookie, '/api/parse', { text: '문장', requestKey: long, expectedWs: a.body.meta.ws })).r.status, 422);
     assert.equal((await getState(base, a.cookie)).body.meta.seq, 1);
   });
 });
@@ -315,8 +315,8 @@ test('F#15 화면 입력으로 닿는 재생 예외(중복 기안 재상신·거
     let dup;
     let huge;
     await captureLogs(async () => {
-      dup = await post(base, a.cookie, '/api/events', { type: 'bundle.resubmitted', actor: 'marketing', requestKey: 'd1', payload: { items: [{ planId: 'PLAN-012' }, { planId: 'PLAN-012' }] } });
-      huge = await post(base, a.cookie, '/api/events', { type: 'finance.reforecast', actor: 'finance', requestKey: 'd2', payload: { changes: [{ kind: 'terms_change', channelId: 'CH-03', fromDays: 90, toDays: 1e15, certainty: 'confirmed' }] } });
+      dup = await post(base, a.cookie, '/api/events', { type: 'bundle.resubmitted', actor: 'marketing', requestKey: 'd1', payload: { items: [{ planId: 'PLAN-012' }, { planId: 'PLAN-012' }] }, expectedWs: a.body.meta.ws });
+      huge = await post(base, a.cookie, '/api/events', { type: 'finance.reforecast', actor: 'finance', requestKey: 'd2', payload: { changes: [{ kind: 'terms_change', channelId: 'CH-03', fromDays: 90, toDays: 1e15, certainty: 'confirmed' }] }, expectedWs: a.body.meta.ws });
     });
     for (const res of [dup, huge]) {
       assert.equal(res.r.status, 422);
@@ -370,15 +370,15 @@ test('F#43 같은 requestKey 로 메모를 다시 보내면 AI 를 부르기 전
   await withServer(async (base) => {
     const a = await getState(base);
     const v = a.body.plans.find((p) => p.id === 'PLAN-001').judgment.version;
-    const first = await post(base, a.cookie, '/api/items/PLAN-001/memo', { judgmentVersion: v, requestKey: 'same' });
+    const first = await post(base, a.cookie, '/api/items/PLAN-001/memo', { judgmentVersion: v, requestKey: 'same', expectedWs: a.body.meta.ws });
     assert.equal(first.r.status, 200);
     const calls = llm.calls;
-    const again = await post(base, a.cookie, '/api/items/PLAN-001/memo', { judgmentVersion: v, requestKey: 'same' });
+    const again = await post(base, a.cookie, '/api/items/PLAN-001/memo', { judgmentVersion: v, requestKey: 'same', expectedWs: a.body.meta.ws });
     assert.equal(again.r.status, 409);
     assert.equal(llm.calls, calls, 'AI 추가 호출 없음');
     assert.ok(again.body.state);
     // 자유 문장 해석도 같은 원칙(과금 보호)
-    const p1 = await post(base, a.cookie, '/api/parse', { text: '재무 의견', requestKey: 'same' });
+    const p1 = await post(base, a.cookie, '/api/parse', { text: '재무 의견', requestKey: 'same', expectedWs: a.body.meta.ws });
     assert.equal(p1.r.status, 409);
     assert.equal(llm.calls, calls);
   }, { ai: { llm, limiter: createLimiter({ perWorkspace: 10, globalDaily: 20 }) } });
@@ -390,19 +390,19 @@ test('F#35 결정이 끝난 건(승인된 기안·체결된 계약)은 메모를
   await withServer(async (base) => {
     const a = await getState(base);
     const v = a.body.plans.find((p) => p.id === 'PLAN-001').judgment.version;
-    const ap = await post(base, a.cookie, '/api/events', approveEv(v));
+    const ap = await post(base, a.cookie, '/api/events', { ...approveEv(v), expectedWs: a.body.meta.ws });
     assert.equal(ap.r.status, 200);
     const plan = ap.body.state.plans.find((p) => p.id === 'PLAN-001');
     assert.equal(plan.decidable, false);
-    const m = await post(base, a.cookie, '/api/items/PLAN-001/memo', { judgmentVersion: plan.judgment.version, requestKey: 'mm1' });
+    const m = await post(base, a.cookie, '/api/items/PLAN-001/memo', { judgmentVersion: plan.judgment.version, requestKey: 'mm1', expectedWs: a.body.meta.ws });
     assert.equal(m.r.status, 422);
     assert.match(m.body.error, /이미 결정이 끝난 건이라 메모를 만들지 않아요/);
     const cv = ap.body.state.contract.judgment.version;
-    const renew = await post(base, a.cookie, '/api/events', { type: 'decision.made', actor: 'group_ceo', requestKey: 'rn', payload: { itemId: 'CT-INF-001', decision: 'renew', judgmentVersion: cv, reason: '갱신', conditions: '성과 피 확인 후 정산' } });
+    const renew = await post(base, a.cookie, '/api/events', { type: 'decision.made', actor: 'group_ceo', requestKey: 'rn', payload: { itemId: 'CT-INF-001', decision: 'renew', judgmentVersion: cv, reason: '갱신', conditions: '성과 피 확인 후 정산' }, expectedWs: a.body.meta.ws });
     assert.equal(renew.r.status, 200);
     const c = renew.body.state.contract;
     assert.equal(c.decidable, false);
-    const cm = await post(base, a.cookie, '/api/items/CT-INF-001/memo', { judgmentVersion: c.judgment.version, requestKey: 'mm2' });
+    const cm = await post(base, a.cookie, '/api/items/CT-INF-001/memo', { judgmentVersion: c.judgment.version, requestKey: 'mm2', expectedWs: a.body.meta.ws });
     assert.equal(cm.r.status, 422);
     assert.equal(llm.calls, 0);
   }, { ai: { llm, limiter: createLimiter({ perWorkspace: 10, globalDaily: 20 }) } });
@@ -419,14 +419,14 @@ test('C7 미리보기 API: 통과하면 영향만 보여 주고 기록하지 않
     assert.equal(ok.body.preview.ok, true);
     assert.equal(ok.body.preview.windowsBefore[0].end, '2026-08-21');
     assert.equal(ok.body.preview.windowsAfter[0].end, '2026-08-28');
-    const past = await post(base, a.cookie, '/api/preview', { type: 'clock.advanced', actor: 'finance', payload: { to: '2026-06-01' } });
+    const past = await post(base, a.cookie, '/api/preview', { type: 'clock.advanced', actor: 'finance', payload: { to: '2026-06-01' }, expectedWs: a.body.meta.ws });
     assert.equal(past.r.status, 422);
     assert.match(past.body.error, /앞으로만/);
-    const stale = await post(base, a.cookie, '/api/preview', { type: 'decision.made', actor: 'group_ceo', payload: { itemId: 'PLAN-001', decision: 'approve', judgmentVersion: 999, reason: 'x' } });
+    const stale = await post(base, a.cookie, '/api/preview', { type: 'decision.made', actor: 'group_ceo', payload: { itemId: 'PLAN-001', decision: 'approve', judgmentVersion: 999, reason: 'x' }, expectedWs: a.body.meta.ws });
     assert.equal(stale.r.status, 409);
-    assert.equal((await post(base, a.cookie, '/api/preview', { type: 'ai.memo', actor: 'system', payload: {} })).r.status, 403);
-    assert.equal((await post(base, a.cookie, '/api/preview', { type: 'ai.parse', actor: 'marketing', payload: {} })).r.status, 403);
-    assert.equal((await post(base, a.cookie, '/api/preview', { type: 'opinion.added', actor: 'system', payload: { itemId: 'PLAN-001', text: 'x' } })).r.status, 403);
+    assert.equal((await post(base, a.cookie, '/api/preview', { type: 'ai.memo', actor: 'system', payload: {}, expectedWs: a.body.meta.ws })).r.status, 403);
+    assert.equal((await post(base, a.cookie, '/api/preview', { type: 'ai.parse', actor: 'marketing', payload: {}, expectedWs: a.body.meta.ws })).r.status, 403);
+    assert.equal((await post(base, a.cookie, '/api/preview', { type: 'opinion.added', actor: 'system', payload: { itemId: 'PLAN-001', text: 'x' }, expectedWs: a.body.meta.ws })).r.status, 403);
     assert.equal((await getState(base, a.cookie)).body.meta.seq, 0);
   });
 });
@@ -450,7 +450,7 @@ test('F#23 기록된 해석이 허용 목록 밖(결재·AI 기록)이거나 행
       const seq = events.length;
       const r = await store.append(ws, seq, { requestKey: `inj${seq}`, at: new Date().toISOString(), bizDate: '2026-07-01', type: 'ai.parse', actor: 'system', sourceKind: 'AI', payload: { input: 'x', ok: true, event: ev, errors: [], warnings: [], missing: [], uncertain: false } });
       assert.equal(r.ok, true);
-      const applied = await post(base, a.cookie, `/api/parse/${r.seq}/apply`, {});
+      const applied = await post(base, a.cookie, `/api/parse/${r.seq}/apply`, { expectedWs: a.body.meta.ws });
       assert.equal(applied.r.status, 422, ev.type);
     }
     const s = await getState(base, a.cookie);
@@ -605,8 +605,9 @@ test('F#6 RAW_DATA_DIR 로 원본 폴더를 바꾸고, 폴더가 없으면 안�
   try {
     process.env.RAW_DATA_DIR = path.join(DEFAULT_ROOT, '.');
     assert.equal(loadRaw().plans.length, 25);
-    process.env.RAW_DATA_DIR = path.join(ROOT, 'test');
-    assert.throws(() => loadRaw(), (err) => err.code === 'ENOENT' && err.path.startsWith(path.join(ROOT, 'test')));
+    const noCsv = spawnSync(process.execPath, ['-e', "require('./src/data/load').loadRaw()"], { cwd: ROOT, env: { ...env, RAW_DATA_DIR: path.join(ROOT, 'test') }, encoding: 'utf8', timeout: 20000 });
+    assert.notEqual(noCsv.status, 0);
+    assert.ok(noCsv.stderr.includes(`원본 파일을 찾지 못했어요: ${path.join(ROOT, 'test', FILES.cashDaily)} (RAW_DATA_DIR 확인)`), noCsv.stderr);
   } finally {
     if (prev === undefined) delete process.env.RAW_DATA_DIR; else process.env.RAW_DATA_DIR = prev;
   }

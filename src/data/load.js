@@ -7,11 +7,16 @@ const DEFAULT_ROOT = path.join(__dirname, '..', '..', '01_참가자_배포용', 
 // 원본 폴더는 RAW_DATA_DIR 로 바꿀 수 있다(압축을 다른 곳에 풀었거나 폴더 이름이 깨진 경우).
 const rawRoot = () => process.env.RAW_DATA_DIR || DEFAULT_ROOT;
 
-// 원본 폴더가 없으면 스택트레이스 대신 안내 한 줄을 남기고 종료한다.
+// 원본 폴더나 그 안의 CSV 가 없으면 스택트레이스 대신 안내를 남기고 종료한다(부분 압축 해제·경로 오타).
 function ensureRoot(rootDir) {
-  if (fs.existsSync(rootDir)) return;
-  console.error(`원본 폴더를 찾지 못했어요: ${rootDir}`);
-  console.error('압축을 다시 풀었는지(한글 폴더 이름) 확인하거나 RAW_DATA_DIR 에 04_원본데이터 폴더 경로를 넣어 주세요.');
+  if (!fs.existsSync(rootDir)) {
+    console.error(`원본 폴더를 찾지 못했어요: ${rootDir}`);
+    console.error('압축을 다시 풀었는지(한글 폴더 이름) 확인하거나 RAW_DATA_DIR 에 04_원본데이터 폴더 경로를 넣어 주세요.');
+    process.exit(1);
+  }
+  const missing = Object.values(FILES).map((rel) => path.join(rootDir, rel)).filter((f) => !fs.existsSync(f));
+  if (!missing.length) return;
+  for (const f of missing) console.error(`원본 파일을 찾지 못했어요: ${f} (RAW_DATA_DIR 확인)`);
   process.exit(1);
 }
 
