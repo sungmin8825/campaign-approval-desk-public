@@ -23,7 +23,10 @@ function onDayPlans(state, day) {
     const need = state.judgments[id] ? state.judgments[id].effective.level : 0;
     // 현재 조건을 필요 권한 이상이 승인했고 동결이 아니어야 '권한을 거친 확정'
     const authorized = currentTop(plan) >= need && !plan.flags.frozen;
-    const accepted = plan.status === 'conditional' && plan.agreement && plan.agreement.accepted;
+    // 상대 합의는 그 시점 조건 판에만 유효 — 정정 뒤 옛 합의는 합의로 보지 않는다(P6)
+    const accepted = plan.status === 'conditional' && Boolean(plan.agreement && plan.agreement.accepted && plan.agreement.termsRev === plan.termsRev);
+    // 승인 뒤 정정했지만 재승인 없이 기한 경과 — 미결정 건과 같이 자동확정하되 기록(P9)
+    const amendedUnapproved = Boolean(plan.flags.amended);
     if (plan.status === 'approved' && authorized) {
       plan.status = 'confirmed';
     } else if (accepted && authorized) {
@@ -34,10 +37,12 @@ function onDayPlans(state, day) {
       else if (plan.status === 'conditional') plan.flags.autoOriginal = true; // 상대 합의 없이 기한 도래 → 원안대로
       plan.status = 'auto_confirmed';
       plan.flags.unauthorized = true; // 필요한 권한을 거치지 않은 확정(원안을 누구도 그대로 승인하지 않음 포함)
+      if (amendedUnapproved) plan.flags.amendedUnapproved = true;
       if (inWindow(windows, dates.nextBusinessDay(plan.settlement_date))) plan.flags.violation = true; // 하회 구간 무승인 약정
     }
     plan.committed = { termsRev: plan.termsRev, requested_budget_krw: plan.requested_budget_krw, settlement_date: plan.settlement_date, at: day };
-    plan.log.push({ kind: 'deadline', at: day, result: plan.status });
+    plan.amendedAt = null;
+    plan.log.push({ kind: 'deadline', at: day, result: plan.status, ...(amendedUnapproved ? { amendedUnapproved: true } : {}) });
   }
 }
 

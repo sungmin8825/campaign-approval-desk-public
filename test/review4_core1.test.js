@@ -191,11 +191,12 @@ test('F#20 조건부+상대 수락 뒤 동결된 건이 기한을 넘기면 권�
   const p = s.plans['PLAN-005'];
   assert.equal(p.status, 'auto_confirmed');
   assert.equal(p.flags.unauthorized, true);
-  assert.ok(!p.flags.autoOriginal);
-  assert.equal(p.confirmedWith, '15% 감액');
+  // 2차(P6): 수락은 정정 전 조건 판(rev0)에 대한 것이라 정정(rev1) 뒤에는 합의로 보지 않는다 → 원안(현재 조건) 자동확정
+  assert.equal(p.flags.autoOriginal, true);
+  assert.equal(p.confirmedWith, undefined);
   assert.equal(p.flags.violation, true);
   assert.ok(task(s, 'violation_finance:PLAN-005'));
-  // 재전망만으로 동결돼도 같은 처리
+  // 재전망만으로 동결되면(조건 그대로) 합의 조건대로 권한 미경유 확정
   const r = run([
     GAP('overdue', 'exclude'),
     D('PLAN-004', 'conditional', 'masil_ceo', { conditions: '15% 감액' }),

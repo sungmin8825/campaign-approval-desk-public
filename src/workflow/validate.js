@@ -31,6 +31,8 @@ const isObj = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
 const optStr = (v) => v === undefined || v === null || typeof v === 'string';
 const filled = (v) => typeof v === 'string' && v.trim() !== '';
 const INTERNAL = new Set(['ai.memo', 'ai.parse']);
+// 업무일 이전 집행일로 정정·재상신 거부 — 현재 승인이 과거 집행 승인처럼 작동하지 않게(P8)
+const PAST_DATE = '업무일 이전 날짜로는 바꿀 수 없어요(과거 실적 정정은 증빙과 함께 별도 처리)';
 // 금액·집행일 중 하나라도 현재 값과 다른가(같은 값 정정·무변경 재상신 거부)
 const termsChanged = (plan, v) => (v.settlement_date !== undefined && v.settlement_date !== plan.settlement_date)
   || (v.requested_budget_krw !== undefined && v.requested_budget_krw !== plan.requested_budget_krw);
@@ -74,9 +76,9 @@ function validateDecision(state, e) {
     return fail(409, '이미 확정된 건(철회 불가)이라 상위 추가 승인 또는 보류(집행 동결 유지)만 할 수 있어요.');
   }
   if (reopen && settled && f.heldFrozen && p.decision === 'approve') {
-    // 보류로 동결한 확정 건은 그 보류권자 이상만 풀 수 있다
-    const hold = [...plan.approvals].reverse().find((a) => a.decision === 'hold');
-    if (hold && AUTH[e.actor] < hold.level) return fail(403, `보류한 결재권자(${AUTH_LABEL[hold.level]}) 이상만 동결을 풀 수 있어요.`);
+    // 보류로 동결한 확정 건은 마지막 승인 이후 보류들의 최고 권한 이상만 풀 수 있다(P2)
+    const heldLevel = plan.heldLevel == null ? -1 : plan.heldLevel;
+    if (AUTH[e.actor] < heldLevel) return fail(403, `보류한 결재권자(${AUTH_LABEL[heldLevel]}) 이상만 동결을 풀 수 있어요.`);
   }
   if (p.decision === 'conditional' && !filled(p.conditions)) return fail(422, '조건부 승인에는 조건이 필요해요.');
   return ok;
@@ -104,6 +106,7 @@ function validateEvent(state, e) {
       if (Object.keys(p).some((k) => !CORRECTABLE.has(k))) return fail(422, '정정할 수 있는 값은 집행일·요청액뿐이에요(확정기한·통보 기한·고정 피는 원본 제약).');
       if (p.settlement_date === undefined && p.requested_budget_krw === undefined) return fail(422, '바꿀 값이 없어요.');
       if (p.settlement_date !== undefined && !isDate(p.settlement_date)) return fail(422, '날짜 형식은 YYYY-MM-DD 예요.');
+      if (p.settlement_date !== undefined && p.settlement_date < state.bizDate) return fail(422, PAST_DATE);
       if (p.requested_budget_krw !== undefined && !isAmount(p.requested_budget_krw)) return fail(422, amountMsg(p.requested_budget_krw));
       if (!termsChanged(state.plans[p.planId], p)) return fail(422, '바뀐 값이 없어요.');
       return ok;
@@ -122,6 +125,7 @@ function validateEvent(state, e) {
         if (!['pending', 'hold', 'rejected'].includes(plan.status)) return fail(409, `${it.planId} 는 '${plan.status}' 라 재상신할 수 없어요.`);
         if (it.requested_budget_krw !== undefined && !isAmount(it.requested_budget_krw)) return fail(422, amountMsg(it.requested_budget_krw));
         if (it.settlement_date !== undefined && !isDate(it.settlement_date)) return fail(422, '날짜 형식은 YYYY-MM-DD 예요.');
+        if (it.settlement_date !== undefined && it.settlement_date < state.bizDate) return fail(422, PAST_DATE);
         if (!termsChanged(plan, it)) return fail(422, `변경 없는 재상신은 할 수 없어요 — 금액이나 집행일을 바꾼 변경안만 새 묶음으로 올려요(${it.planId}).`);
       }
       return ok;

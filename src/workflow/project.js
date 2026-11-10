@@ -102,8 +102,9 @@ function refreshControl(state) {
     const top = clock.currentTop(plan);
     const outflow = dates.nextBusinessDay(plan.settlement_date);
     const f = plan.flags;
-    // 권한상향필요: 현재 조건을 낮은 권한이 승인했는데 필요한 권한이 올라감(집행 전만). 권한 미경유 자동확정 건은 제외.
-    f.elevate = ['approved', 'conditional', 'confirmed'].includes(plan.status) && outflow >= state.bizDate && top >= 0 && top < need;
+    // 권한상향필요: 현재 조건을 낮은 권한이 승인했는데 필요한 권한이 올라감. 권한 미경유 자동확정 건은 제외.
+    // '집행 전' 조건은 확정 건에만 — 미확정(승인·조건부)은 집행일이 지나도 상위 결재 전까지 동결·결재 가능(P1).
+    f.elevate = (['approved', 'conditional'].includes(plan.status) || (plan.status === 'confirmed' && outflow >= state.bizDate)) && top >= 0 && top < need;
     // 변경 재승인 필요: 승인·확정 뒤 금액·집행일이 바뀌었는데 필요 권한이 현재 조건을 승인하지 않음
     let decidedRev = null;
     if (['confirmed', 'auto_confirmed'].includes(plan.status)) decidedRev = plan.committed ? plan.committed.termsRev : null;
@@ -113,8 +114,12 @@ function refreshControl(state) {
     }
     f.amended = decidedRev !== null && plan.termsRev > decidedRev && top < need;
     f.frozen = f.elevate || f.amended || Boolean(f.heldFrozen);
-    // 통제위반: 권한 미경유 자동확정 건의 유출일이 현재 하회 구간 안 — 한 번 켜지면 유지
-    if (plan.status === 'auto_confirmed' && inWindow(windows, outflow)) f.violation = true;
+    // 통제위반: 권한 미경유 자동확정 건의 유출일이 현재 하회 구간 안 — 한 번 켜지면 유지.
+    // 미승인 변경이 있으면 확정 조건의 유출일로 본다(정정만으로 약정이 옮겨지지 않음, P3).
+    const vOutflow = f.amended && plan.committed ? dates.nextBusinessDay(plan.committed.settlement_date) : outflow;
+    // 구간 안 약정은 그룹 CEO 결재 대상(R4) — 그룹 CEO 가 승인해 다시 확정한 조건은 무승인 약정이 아니다
+    const ceoCommit = Boolean(plan.committed && plan.committed.level >= AUTH.group_ceo);
+    if (plan.status === 'auto_confirmed' && !ceoCommit && inWindow(windows, vOutflow)) f.violation = true;
   }
 }
 
@@ -122,16 +127,26 @@ function refreshControl(state) {
 function refreshBlocked(state) {
   for (const plan of Object.values(state.plans)) {
     const outflow = dates.nextBusinessDay(plan.settlement_date);
-    const approvedOk = (['approved', 'confirmed', 'auto_confirmed'].includes(plan.status) || (plan.status === 'conditional' && plan.agreement && plan.agreement.accepted)) && !plan.flags.frozen;
+    const f = plan.flags;
+    // 집행 뒤(유출일 < 변경 업무일) 들어온 변경은 재승인 필요만 — 집행차단을 소급하지 않는다(P7)
+    f.postExecution = Boolean(f.amended && plan.amendedAt && plan.amendedAt > outflow);
+    const frozen = f.elevate || Boolean(f.heldFrozen) || (f.amended && !f.postExecution);
+    const approvedOk = (['approved', 'confirmed', 'auto_confirmed'].includes(plan.status) || (plan.status === 'conditional' && agreedNow(plan))) && !frozen;
     const blocked = plan.status !== 'rejected' && plan.settlement_date < plan.contract_deadline && outflow <= state.bizDate && !approvedOk;
     if (blocked && !plan.flags.blocked) plan.log.push({ kind: 'blocked', at: state.bizDate });
     plan.flags.blocked = blocked;
   }
 }
 
-// 금액·집행일이 실제로 바뀌면 승인 대상 조건 판을 올린다(A1)
-function bumpTerms(plan, from) {
-  if (plan.settlement_date !== from.settlement_date || plan.requested_budget_krw !== from.requested_budget_krw) plan.termsRev += 1;
+// 상대 합의는 그 시점 조건 판에만 유효(P6)
+const agreedNow = (plan) => Boolean(plan.agreement && plan.agreement.accepted && plan.agreement.termsRev === plan.termsRev);
+
+// 금액·집행일이 실제로 바뀌면 승인 대상 조건 판을 올린다(A1).
+// amendedAt: 마지막 승인·확정 뒤 처음 조건이 바뀐 업무일(집행 뒤 변경 판정, P7)
+function bumpTerms(plan, from, bizDate) {
+  if (plan.settlement_date === from.settlement_date && plan.requested_budget_krw === from.requested_budget_krw) return;
+  plan.termsRev += 1;
+  if (!plan.amendedAt) plan.amendedAt = bizDate;
 }
 
 const APPLY = {
@@ -142,13 +157,27 @@ const APPLY = {
     const plan = state.plans[p.itemId];
     plan.approvals.push({ ...entry, termsRev: plan.termsRev });
     plan.flags.stale = false;
+    if (p.decision === 'approve' || p.decision === 'conditional') {
+      // 승인 스냅샷 — 묶음 통제 총액이 미승인 감액을 바로 인정하지 않게(P4)
+      plan.approvedTerms = { termsRev: plan.termsRev, requested_budget_krw: plan.requested_budget_krw, settlement_date: plan.settlement_date };
+      plan.amendedAt = null;
+    }
     // 상향·변경·동결 표시는 재생 계산(refreshControl)이 현재 조건의 결재로 다시 정한다.
     if (['confirmed', 'auto_confirmed'].includes(plan.status)) {
       // 이미 확정된 건(철회 불가)의 상위 추가 결재: 승인이면 보류 동결 해제, 보류면 확정 유지 + 동결.
       if (p.decision === 'approve') {
         plan.flags.heldFrozen = false;
+        plan.heldLevel = null;
+        // 확정 건의 변경을 필요 권한 이상이 승인 → 그 조건이 새 확정 조건(이전 확정 조건은 기록, P3)
+        const need = state.judgments[p.itemId].effective.level;
+        if (plan.committed && plan.committed.termsRev !== plan.termsRev && entry.level >= need) {
+          plan.log.push({ seq: e.seq, kind: 'recommitted', previous: plan.committed, termsRev: plan.termsRev, by: e.actor, at: state.bizDate });
+          plan.committed = { termsRev: plan.termsRev, requested_budget_krw: plan.requested_budget_krw, settlement_date: plan.settlement_date, at: state.bizDate, level: entry.level };
+        }
       } else {
         plan.flags.heldFrozen = true;
+        // 해제 기준 = 마지막 승인 이후 보류들의 최고 권한 — 하위 보류가 낮추지 못한다(P2)
+        plan.heldLevel = Math.max(plan.heldLevel == null ? -1 : plan.heldLevel, entry.level);
         plan.holdReason = p.reason;
       }
     } else if (p.decision === 'approve') {
@@ -172,7 +201,7 @@ const APPLY = {
     const from = { settlement_date: plan.settlement_date, requested_budget_krw: plan.requested_budget_krw };
     if (p.settlement_date !== undefined) plan.settlement_date = p.settlement_date;
     if (p.requested_budget_krw !== undefined) plan.requested_budget_krw = p.requested_budget_krw;
-    bumpTerms(plan, from);
+    bumpTerms(plan, from, state.bizDate);
     plan.log.push({ seq: e.seq, kind: 'corrected', note: p.note || null, from, termsRev: plan.termsRev, at: state.bizDate });
   },
   'bundle.resubmitted'(state, e) {
@@ -188,7 +217,7 @@ const APPLY = {
       const from = { settlement_date: plan.settlement_date, requested_budget_krw: plan.requested_budget_krw };
       if (it.requested_budget_krw !== undefined) plan.requested_budget_krw = it.requested_budget_krw;
       if (it.settlement_date !== undefined) plan.settlement_date = it.settlement_date;
-      bumpTerms(plan, from);
+      bumpTerms(plan, from, state.bizDate);
       // 이전 결재는 지우지 않고 이력으로 — 거절했던 권한 이상만 재심(R15)
       const rejectedBy = plan.approvals.filter((a) => a.decision === 'reject').map((a) => a.level);
       if (rejectedBy.length) plan.reviewFloor = Math.max(plan.reviewFloor === undefined ? -1 : plan.reviewFloor, ...rejectedBy);
@@ -253,9 +282,10 @@ const APPLY = {
       plan.log.push({ seq: e.seq, kind: 'reply_ignored', reply: p.reply });
       return;
     }
-    if (p.reply === 'accept') plan.agreement = { accepted: true, at: state.bizDate };
+    // 합의는 그 시점 조건 판에 묶는다 — 조건이 바뀌면 무효(P6)
+    if (p.reply === 'accept') plan.agreement = { accepted: true, at: state.bizDate, termsRev: plan.termsRev };
     if (p.reply === 'reject' || p.reply === 'counter') {
-      plan.agreement = { accepted: false, at: state.bizDate };
+      plan.agreement = { accepted: false, at: state.bizDate, termsRev: plan.termsRev };
       plan.status = 'pending'; // 상대가 조건을 거부 → 기한 전 재결정 필요(기한 경과 시 원안 자동확정)
       plan.flags.counterRejected = true;
     }

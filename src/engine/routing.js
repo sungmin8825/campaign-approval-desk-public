@@ -70,14 +70,23 @@ function windowsFor(input, assumptions, contractOverride, baseOverlays = input.o
 // R15: 통제 총액 = 상신 총액(부분 부결로 줄지 않음)과 현재 묶음 금액 합 중 큰 값(증액은 반영).
 // 원안에서 옮겨 온 파생 묶음은 같은 원안 계보 전체에서 거절되지 않은 기안의 현재 금액 합과 비교한다 —
 // 이름만 바꾼 분리(단건·두 단계)로는 내려가지 않고, 원안에서 실제로 거절해 줄인 만큼만 내려간다.
+// 통제 총액에 쓰는 기안 금액: 권한 있는 조건(확정 원안·승인 조건)보다 뒤의 변경은 승인 전까지 줄여 주지 않는다(P4).
+// 판정 전 계산이라 amended 대신 조건 판(termsRev) 비교만 쓴다.
+function controlAmount(p) {
+  const snap = ['confirmed', 'auto_confirmed'].includes(p.status) ? p.committed
+    : (['approved', 'conditional'].includes(p.status) ? p.approvedTerms : null);
+  if (snap && snap.termsRev < (p.termsRev || 0)) return Math.max(p.requested_budget_krw, snap.requested_budget_krw);
+  return p.requested_budget_krw;
+}
+
 function bundleControlTotal(bundle, plans, bundles = {}) {
-  const current = bundle.planIds.reduce((sum, id) => sum + (plans[id] ? plans[id].requested_budget_krw : 0), 0);
+  const current = bundle.planIds.reduce((sum, id) => sum + (plans[id] ? controlAmount(plans[id]) : 0), 0);
   if (!bundle.root || bundle.root === bundle.id) return Math.max(bundle.total, current);
   const root = bundle.root;
   let lineage = 0;
   for (const p of Object.values(plans)) {
     const b = bundles[p.bundleId];
-    if (p.status !== 'rejected' && b && (b.root || b.id || p.bundleId) === root) lineage += p.requested_budget_krw;
+    if (p.status !== 'rejected' && b && (b.root || b.id || p.bundleId) === root) lineage += controlAmount(p);
   }
   return Math.max(bundle.total, lineage);
 }
