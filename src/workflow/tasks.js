@@ -107,11 +107,14 @@ function deriveTasks(state) {
   // 가정에 따라 승인권자가 갈리는 건 → 가정별 확인 요청(R14, 필수 확장)
   const byKey = {};
   for (const [id, j] of Object.entries(state.judgments)) for (const k of j.dependsOn || []) (byKey[k] = byKey[k] || []).push(id);
+  // 미확정 시나리오가 남아 있으면 지금 영향이 없어도 확인 작업은 늘 둔다 — 완료(해당 없음)로 닫을 길(C6)
+  if ((state.scenarioOverlays || []).length && !byKey.unconfirmedAdverse) byKey.unconfirmedAdverse = [];
   for (const [k, items] of Object.entries(byKey)) {
     // 미확정 불리 정보는 확정 입력 또는 완료(해당 없음)로 닫힌다 — 완료 뒤 새 시나리오가 들어오면 다시 연다(Q3)
     const ua = k === 'unconfirmedAdverse';
     const since = ua ? Math.max(0, ...state.scenarioOverlays.map((o) => o.seq || 0)) : 0;
-    add({ id: `assumption_check:${k}`, kind: 'assumption_check', title: `가정 확인: ${ASSUMPTION_INFO[k].label} — 확인 전까지 ${items.join('·')} 높은 권한 상신${ua ? ' — 확정 입력 또는 완료(해당 없음)로 해소' : ''}`, owner: ASSUMPTION_INFO[k].owner, itemId: null, items: items.sort(), due: null, ...(since ? { since } : {}) });
+    const scope = items.length ? `확인 전까지 ${items.join('·')} 높은 권한 상신` : '현재 승인권자 영향 없음';
+    add({ id: `assumption_check:${k}`, kind: 'assumption_check', title: `가정 확인: ${ASSUMPTION_INFO[k].label} — ${scope}${ua ? ' — 확정 입력 또는 완료(해당 없음)로 해소' : ''}`, owner: ASSUMPTION_INFO[k].owner, itemId: null, items: items.sort(), due: null, ...(since ? { since } : {}) });
   }
 
   // 확정 반영된 재전망 항목은 출처(재무·영업 회수 등)와 무관하게 재무팀 재검토(설계 §9.1)

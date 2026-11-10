@@ -5,6 +5,7 @@ const { termsDaysOf } = require('../engine/cash');
 const { requiredContractLevel } = require('../engine/routing');
 const { CONTRACT_ID, CONTRACT_FACTS } = require('./contract');
 const { GAPS } = require('./tasks');
+const { scenarioClosedBy } = require('./project');
 
 const TYPES = new Set([
   'plan.corrected', 'bundle.resubmitted', 'finance.reforecast', 'external.reply', 'performance.corrected', 'cost.changed',
@@ -53,7 +54,13 @@ function validateDecision(state, e) {
   if (!optStr(p.conditions)) return fail(422, '조건은 글자로 적어 주세요.');
   const j = state.judgments[p.itemId];
   if (p.judgmentVersion !== j.version) return fail(409, `판정이 바뀌었어요(현재 버전 ${j.version}). 새 판정을 보고 다시 결정해 주세요.`);
-  if (AUTH[e.actor] < j.effective.level) return fail(403, `이 건은 더 높은 승인권자가 결재해야 해요.`);
+  // 계약 조건변경(상대 수락 필요)·역제안 금액 그대로의 갱신은 그 고정 피로만 판단(아래) — 현재 판정을 바닥으로 쓰지 않는다(C4).
+  // 해지·보류·조건 없는 갱신, 합의 근거(역제안) 없는 금액의 갱신은 현재 판정 권한이 바닥 —
+  // 상대 합의 없이 낮은 금액 '갱신'으로 기록해 실제 자동 갱신(현재 조건)의 권한을 피하지 못하게(원본 '자동 갱신도 체결').
+  const counterFee = isContract && state.contract.counter ? state.contract.counter.fixedFeeKrw : null;
+  const byProposedFee = isContract && (p.decision === 'change'
+    || (p.decision === 'renew' && isObj(p.terms) && counterFee != null && p.terms.fixedFeeKrw === counterFee));
+  if (!byProposedFee && AUTH[e.actor] < j.effective.level) return fail(403, `이 건은 더 높은 승인권자가 결재해야 해요.`);
   if (isContract) {
     const c = state.contract;
     // 체결 뒤 권한상향(Q2)이면 상위 추인(갱신 승인, 체결 조건 그대로)만
@@ -68,7 +75,7 @@ function validateDecision(state, e) {
       return fail(422, `체결 고정 피: ${isObj(p.terms) ? amountMsg(p.terms.fixedFeeKrw) : '금액은 양의 정수(원)예요.'}`);
     }
     if (p.decision === 'renew' || p.decision === 'change') {
-      // 필요 권한은 그 결정이 체결·제안하려는 고정 피로 다시 계산(Q1) — 판정 권한(위 검사)은 바닥으로 유지
+      // 필요 권한은 그 결정이 체결·제안하려는 고정 피로 다시 계산(Q1·C4)
       const fee = p.terms != null ? p.terms.fixedFeeKrw : ((c.terms && c.terms.fixedFeeKrw) || CONTRACT_FACTS.fixedFeeKrw);
       const need = requiredContractLevel(state, fee);
       if (AUTH[e.actor] < need) return fail(403, `${fee.toLocaleString('ko-KR')}원 조건으로 체결·제안하려면 ${AUTH_LABEL[need]} 결재가 필요해요.`);
@@ -87,11 +94,13 @@ function validateDecision(state, e) {
   if (reopen && settled && !['approve', 'hold'].includes(p.decision)) {
     return fail(409, '이미 확정된 건(철회 불가)이라 상위 추가 승인 또는 보류(집행 동결 유지)만 할 수 있어요.');
   }
+  const heldLevel = plan.heldLevel == null ? -1 : plan.heldLevel;
   if (reopen && settled && f.heldFrozen && p.decision === 'approve') {
     // 보류로 동결한 확정 건은 마지막 승인 이후 보류들의 최고 권한 이상만 풀 수 있다(P2)
-    const heldLevel = plan.heldLevel == null ? -1 : plan.heldLevel;
     if (AUTH[e.actor] < heldLevel) return fail(403, `보류한 결재권자(${AUTH_LABEL[heldLevel]}) 이상만 동결을 풀 수 있어요.`);
   }
+  // 확정 여부와 무관: 마지막 승인 이후 보류가 있으면 승인·조건부·거절은 그 보류 최고 권한 이상만(C1)
+  if (p.decision !== 'hold' && AUTH[e.actor] < heldLevel) return fail(403, `보류한 결재권자(${AUTH_LABEL[heldLevel]}) 이상만 결정할 수 있어요.`);
   if (p.decision === 'conditional' && !filled(p.conditions)) return fail(422, '조건부 승인에는 조건이 필요해요.');
   return ok;
 }
@@ -153,6 +162,13 @@ function validateEvent(state, e) {
         // 확실성은 꼭 고른다 — 빠진 항목을 확정으로 반영하지 않게(R13·R14, GPT D01)
         if (!['confirmed', 'unconfirmed'].includes(c.certainty)) return fail(422, '확실성(확정/미확정)을 골라 주세요.');
         if (c.source !== undefined && !SOURCES.has(c.source)) return fail(422, `출처는 ${[...SOURCES].join(', ')} 중 하나예요.`);
+        if (c.resolves != null) {
+          // 이 확정 입력이 해소하는 미확정 시나리오(seq) — 선택, 반영되는 확정 항목에만(C3)
+          if (!Array.isArray(c.resolves) || !c.resolves.every(Number.isInteger)) return fail(422, '해소할 미확정 정보(resolves)는 시나리오 번호 목록이에요.');
+          if (c.certainty !== 'confirmed' || (c.kind === 'inflow' && c.source === 'group_support')) return fail(422, '해소할 미확정 정보는 반영되는 확정 항목에만 지정할 수 있어요.');
+          const missing = c.resolves.filter((q) => !state.scenarioOverlays.some((o) => o.seq === q));
+          if (missing.length) return fail(422, `열려 있는 미확정 시나리오가 아니에요: ${missing.join(', ')}`);
+        }
         if (c.kind === 'ar_shift') {
           // 연기는 전망 기간 밖 날짜도 허용(기간 밖으로 밀리는 것이 맞는 불리 효과)
           if (!Array.isArray(c.arIds) || c.arIds.length === 0 || !c.arIds.every((id) => state.raw.ar.some((r) => r.ar_id === id))) return fail(422, '연기할 매출채권 ID 가 없거나 틀렸어요.');
@@ -180,8 +196,19 @@ function validateEvent(state, e) {
         }
       }
       // 반영되는 유출·유입(확정 전망 + 미확정 불리 시나리오) 누적 합 상한 — 일별 잔액이 안전 정수를 넘지 않게(Q4)
-      const stored = p.changes.filter((c) => c.kind === 'outflow' || (c.kind === 'inflow' && c.certainty === 'confirmed' && c.source !== 'group_support'));
-      if (flowSum(state.overlays) + flowSum(state.scenarioOverlays) + flowSum(stored) > MAX_FLOW_SUM) {
+      // 합은 '반영 뒤' 기준: 이 사건의 확정 항목이 닫을 시나리오는 뺀다(C5, 재생과 같은 닫기 규칙)
+      let scen = state.scenarioOverlays;
+      const stored = [];
+      for (const c of p.changes) {
+        if (c.certainty === 'unconfirmed') {
+          if (c.kind === 'outflow') scen = [...scen, c];
+          continue;
+        }
+        if (c.kind === 'inflow' && c.source === 'group_support') continue; // R13 거부 — 반영·해소 없음
+        if (c.kind === 'outflow' || c.kind === 'inflow') stored.push(c);
+        scen = scen.filter((o) => !scenarioClosedBy(o, c));
+      }
+      if (flowSum(state.overlays) + flowSum(scen) + flowSum(stored) > MAX_FLOW_SUM) {
         return fail(422, '반영된 유출·유입 금액 누적 합이 10조원을 넘어요(계산 범위) — 입력 금액을 확인해 주세요.');
       }
       return ok;

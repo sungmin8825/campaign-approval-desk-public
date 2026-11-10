@@ -90,11 +90,15 @@ test('R1-7 확정된 기안도 정정으로 권한이 오르면 집행동결', (
 
 test('R1-8 그룹 CEO 의 보류는 승인으로 계산하지 않는다', () => {
   // 4회차: 정정은 조건 변경(amended)으로 따로 다루므로, 조건 그대로 권한만 오르는 재전망으로 같은 성질을 본다
-  const s = run([D('PLAN-005', 'hold'), D('PLAN-005', 'approve', 'masil_ceo'), E('finance.reforecast', { changes: [{ kind: 'outflow', date: '2026-09-07', amountKrw: 4000000000, label: '[모의] 큰 유출', certainty: 'confirmed' }] })]);
+  // 4회차 3차(C1): CEO 보류 뒤 Masil 대표 승인은 403 — 같은 성질은 Masil 승인·확정 뒤 CEO 보류로 본다
+  const h = run([D('PLAN-005', 'hold')]);
+  assert.equal(validateEvent(h, D('PLAN-005', 'approve', 'masil_ceo')(h)).code, 403);
+  const s = run([D('PLAN-005', 'approve', 'masil_ceo'), T('2026-07-18'), E('finance.reforecast', { changes: [{ kind: 'outflow', date: '2026-09-07', amountKrw: 4000000000, label: '[모의] 큰 유출', certainty: 'confirmed' }] }), D('PLAN-005', 'hold')]);
   assert.equal(lv(s, 'PLAN-005'), 2);
   assert.equal(s.plans['PLAN-005'].flags.elevate, true);
   assert.equal(s.plans['PLAN-005'].flags.frozen, true);
-  const c = run([D('PLAN-005', 'hold'), D('PLAN-005', 'approve', 'masil_ceo'), E('plan.corrected', { planId: 'PLAN-005', settlement_date: '2026-07-28' }, 'marketing')]);
+  const c = run([D('PLAN-005', 'approve', 'masil_ceo'), T('2026-07-18'), E('plan.corrected', { planId: 'PLAN-005', settlement_date: '2026-07-28' }, 'marketing'), D('PLAN-005', 'hold')]);
+  assert.equal(c.plans['PLAN-005'].flags.amended, true);
   assert.equal(c.plans['PLAN-005'].flags.frozen, true);
 });
 

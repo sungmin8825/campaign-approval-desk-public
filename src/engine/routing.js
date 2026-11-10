@@ -72,9 +72,9 @@ function windowsFor(input, assumptions, contractOverride, baseOverlays = input.o
 // 이름만 바꾼 분리(단건·두 단계)로는 내려가지 않고, 원안에서 실제로 거절해 줄인 만큼만 내려간다.
 // 통제 총액에 쓰는 기안 금액: 권한 있는 조건(확정 원안·승인 조건)보다 뒤의 변경은 승인 전까지 줄여 주지 않는다(P4).
 // 판정 전 계산이라 amended 대신 조건 판(termsRev) 비교만 쓴다.
+// 스냅샷은 상태와 무관 — 보류·결재대기(재상신 포함)로 바뀌어도 미승인 감액을 인정하지 않는다(C2). 거절 건은 계보 합에서 따로 뺀다.
 function controlAmount(p) {
-  const snap = ['confirmed', 'auto_confirmed'].includes(p.status) ? p.committed
-    : (['approved', 'conditional'].includes(p.status) ? p.approvedTerms : null);
+  const snap = (['confirmed', 'auto_confirmed'].includes(p.status) && p.committed) || p.approvedTerms;
   if (snap && snap.termsRev < (p.termsRev || 0)) return Math.max(p.requested_budget_krw, snap.requested_budget_krw);
   return p.requested_budget_krw;
 }

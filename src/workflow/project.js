@@ -155,6 +155,18 @@ function closeScenarios(state, pred, reason, seq) {
   state.scenarioOverlays = keep;
 }
 
+// 확정 항목이 닫는 미확정 시나리오(C3): resolves(시나리오 seq)가 있으면 그것만, 없으면 '같은 항목'만 —
+// 유출·유입은 종류·날짜·금액, 결제조건은 채널·일수가 모두 같을 때(날짜만 같다고 닫지 않는다). 검증(C5 상한)도 같은 규칙.
+const resolvesOf = (c) => (Array.isArray(c.resolves) && c.resolves.length ? c.resolves : null);
+function scenarioClosedBy(o, c) {
+  const r = resolvesOf(c);
+  if (r) return r.includes(o.seq);
+  if (c.kind === 'terms_change') return o.kind === 'terms_change' && o.channelId === c.channelId && o.fromDays === c.fromDays && o.toDays === c.toDays;
+  if (c.kind === 'outflow' || c.kind === 'inflow') return o.kind === c.kind && o.date === c.date && o.amountKrw === c.amountKrw;
+  return false;
+}
+const RESOLVED_REASON = '확정 입력이 해소한다고 명시(resolves)한 미확정 정보';
+
 // 상대 합의는 그 시점 조건 판에만 유효(P6)
 const agreedNow = (plan) => Boolean(plan.agreement && plan.agreement.accepted && plan.agreement.termsRev === plan.termsRev);
 
@@ -178,13 +190,15 @@ const APPLY = {
       // 승인 스냅샷 — 묶음 통제 총액이 미승인 감액을 바로 인정하지 않게(P4)
       plan.approvedTerms = { termsRev: plan.termsRev, requested_budget_krw: plan.requested_budget_krw, settlement_date: plan.settlement_date };
       plan.amendedAt = null;
+      plan.heldLevel = null; // 승인·조건부 → 보류 최고 권한 초기화(C1)
     }
+    // 보류 최고 권한은 확정 여부와 무관 — 마지막 승인 이후 보류들의 최고 권한(C1, 하위 보류가 낮추지 못함)
+    if (p.decision === 'hold') plan.heldLevel = Math.max(plan.heldLevel == null ? -1 : plan.heldLevel, entry.level);
     // 상향·변경·동결 표시는 재생 계산(refreshControl)이 현재 조건의 결재로 다시 정한다.
     if (['confirmed', 'auto_confirmed'].includes(plan.status)) {
       // 이미 확정된 건(철회 불가)의 상위 추가 결재: 승인이면 보류 동결 해제, 보류면 확정 유지 + 동결.
       if (p.decision === 'approve') {
         plan.flags.heldFrozen = false;
-        plan.heldLevel = null;
         // 확정 건의 변경을 필요 권한 이상이 승인 → 그 조건이 새 확정 조건(이전 확정 조건은 기록, P3)
         const need = state.judgments[p.itemId].effective.level;
         if (plan.committed && plan.committed.termsRev !== plan.termsRev && entry.level >= need) {
@@ -192,9 +206,7 @@ const APPLY = {
           plan.committed = { termsRev: plan.termsRev, requested_budget_krw: plan.requested_budget_krw, settlement_date: plan.settlement_date, at: state.bizDate, level: entry.level };
         }
       } else {
-        plan.flags.heldFrozen = true;
-        // 해제 기준 = 마지막 승인 이후 보류들의 최고 권한 — 하위 보류가 낮추지 못한다(P2)
-        plan.heldLevel = Math.max(plan.heldLevel == null ? -1 : plan.heldLevel, entry.level);
+        plan.flags.heldFrozen = true; // 해제 기준 heldLevel 은 위에서 갱신(P2·C1)
         plan.holdReason = p.reason;
       }
     } else if (p.decision === 'approve') {
@@ -273,6 +285,7 @@ const APPLY = {
           state.scenarioOverlays = state.scenarioOverlays
             .map((o) => (o.kind === 'ar_shift' ? { ...o, arIds: o.arIds.filter((id) => !c.arIds.includes(id)) } : o))
             .filter((o) => o.kind !== 'ar_shift' || o.arIds.length > 0);
+          if (resolvesOf(c)) closeScenarios(state, (o) => scenarioClosedBy(o, c), RESOLVED_REASON, e.seq);
           state.overlays.push({ ...c, label, source: c.source || 'finance', seq: e.seq });
           continue;
         }
@@ -296,12 +309,10 @@ const APPLY = {
         continue;
       }
       state.overlays.push(item);
-      // 확정 반영: 같은 종류의 미확정 시나리오는 해소 — 유출·유입은 같은 날, 결제조건은 같은 채널·일수(Q3)
-      if (c.kind === 'terms_change') {
-        closeScenarios(state, (o) => o.kind === 'terms_change' && o.channelId === c.channelId && o.fromDays === c.fromDays && o.toDays === c.toDays, '같은 채널·일수 확정 결제조건 입력으로 해소', e.seq);
-      } else {
-        closeScenarios(state, (o) => o.kind === c.kind && o.date === c.date, '같은 날 확정 입력으로 해소', e.seq);
-      }
+      // 확정 반영: 명시한 시나리오, 없으면 같은 항목의 미확정 시나리오만 해소(C3)
+      const reason = resolvesOf(c) ? RESOLVED_REASON
+        : (c.kind === 'terms_change' ? '같은 채널·일수 확정 결제조건 입력으로 해소' : '같은 종류·날짜·금액 확정 입력으로 해소');
+      closeScenarios(state, (o) => scenarioClosedBy(o, c), reason, e.seq);
     }
   },
   'external.reply'(state, e) {
@@ -386,4 +397,4 @@ function project(baseline, events) {
   return state;
 }
 
-module.exports = { buildBaseline, project, BUNDLE_ID };
+module.exports = { buildBaseline, project, BUNDLE_ID, scenarioClosedBy };
