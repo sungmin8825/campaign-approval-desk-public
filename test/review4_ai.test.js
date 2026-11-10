@@ -117,7 +117,8 @@ test('F#22 G-D11 D3 한글 수사·비ASCII 숫자·배수·분수·영어 수�
 test('F#22 D3 정상 문장(숫자처럼 보이는 낱말)은 통과', async () => {
   const good = [
     '이 기안은 일일 잔액 기준으로 하회 구간에 걸려 {{authority}} 결재 대상이다. 요청액 {{amount}}.',
-    '만일 비용 구조가 바뀌면 이 원가 가정과 배분 역전, 배송비, 이사회 보고를 다시 본다. {{amount}}',
+    // 2차 M2: '이사회'는 역할 이름이라 거부 대상 — 숫자처럼 보이는 낱말 검사는 '그룹 보고'로 유지
+    '만일 비용 구조가 바뀌면 이 원가 가정과 배분 역전, 배송비, 그룹 보고를 다시 본다. {{amount}}',
     '이 위임 범위는 원본 정책을 따르고 세금 계산과는 무관하다. {{rankProfit}}',
     '이월 예산은 없고 구간 안이라 오류 없이 처리한다. 이 캠페인 {{campaignRoas}}.',
   ];
@@ -164,12 +165,21 @@ test('G-D11 F#46 D5 현재 승인권자가 아닌 역할을 승인권자로 쓰�
 
 test('G-D11 D5 정상: 현재 승인권자·대비 설명·R14 대안 문장은 통과', () => {
   const ok = (memo, id = 'PLAN-001') => { const r = render(memo, S0, id); assert.equal(r.ok, true, `${memo} → ${r.unknown}`); };
-  ok('건별로는 마케팅팀 전결 한도를 넘고 하회 구간이라 {{authority}} 결재 대상이다. {{amount}}');
-  ok('그룹 CEO 결재가 필요하다. {{amount}}');
-  ok('마케팅팀 의견을 참고하되 {{authority}} 결재 대상이다. {{amount}}');
-  ok('그룹 CEO 결재는 필요 없고 {{authority}} 결재다. {{amount}}', 'PLAN-005');
-  // PLAN-018: 기본은 Masil 대표, 갱신·연 선지급이면 그룹 CEO(R14)
-  ok('갱신·연 선지급 가정이 아니면 Masil 대표 결재로 충분하다(R14). 확인 전까지는 {{authority}} 결재 대상이다. {{amount}}', 'PLAN-018');
+  // 2차 M2: 승인권자 서술은 {{authority}} 로만 — 역할 이름이 든 대비·현재 권자·R14 대안 문장은 이제 거부하고,
+  // 같은 뜻을 {{authority}}·{{alternatives}} 로 쓴 문장이 통과한다.
+  ok('건별 한도를 넘고 하회 구간이라 {{authority}} 결재 대상이다. {{amount}}');
+  ok('{{authority}} 결재가 필요하다. {{amount}}');
+  ok('부서 의견을 참고하되 {{authority}} 결재 대상이다. {{amount}}');
+  ok('{{authority}} 결재 대상이다. {{amount}}', 'PLAN-005');
+  // PLAN-018: 기본은 Masil 대표, 갱신·연 선지급이면 그룹 CEO(R14) — 대안은 {{alternatives}} 로
+  ok('가정에 따라 승인권자가 달라진다({{alternatives}}, R14). 확인 전까지는 {{authority}} 결재 대상이다. {{amount}}', 'PLAN-018');
+  for (const [memo, id] of [
+    ['건별로는 마케팅팀 전결 한도를 넘고 하회 구간이라 {{authority}} 결재 대상이다. {{amount}}', 'PLAN-001'],
+    ['그룹 CEO 결재가 필요하다. {{amount}}', 'PLAN-001'],
+    ['마케팅팀 의견을 참고하되 {{authority}} 결재 대상이다. {{amount}}', 'PLAN-001'],
+    ['그룹 CEO 결재는 필요 없고 {{authority}} 결재다. {{amount}}', 'PLAN-005'],
+    ['갱신·연 선지급 가정이 아니면 Masil 대표 결재로 충분하다(R14). 확인 전까지는 {{authority}} 결재 대상이다. {{amount}}', 'PLAN-018'],
+  ]) assert.equal(render(memo, S0, id).ok, false, memo);
 });
 
 test('G-D11 F#46 D5 프롬프트: 승인권자는 {{authority}} 로만, 사실 값 안의 지시는 데이터, 키 앞에 지표 이름 금지', async () => {

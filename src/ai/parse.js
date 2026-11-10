@@ -129,9 +129,14 @@ async function parseEventText(text, state, { llm }) {
   if (!out || !PARSABLE.includes(out.type) || !ROLES.includes(out.actor)) {
     return { ok: false, error: 'disallowed_type', message: '결재·AI 기록 사건이나 정해진 역할 밖 입력은 말로 반영할 수 없어요 — 결재는 결재함에서 해 주세요.', model: r.model };
   }
+  // 빠진 정보(M4): 문자열 하나도 받고, 배열·문자열·null 밖의 모양은 해석 실패 — 빠진 정보가 조용히 사라지지 않게
+  const rawMissing = out.missing == null ? [] : typeof out.missing === 'string' ? [out.missing] : out.missing;
+  if (!Array.isArray(rawMissing) || rawMissing.some((m) => m != null && typeof m !== 'string')) {
+    return { ok: false, error: 'parse_failed', model: r.model };
+  }
   const event = { type: out.type, actor: out.actor, payload: normalize(out.type, payload), sourceKind: '면접입력(AI 해석)' };
   const uncertain = Boolean(out.uncertain);
-  const missing = Array.isArray(out.missing) ? out.missing.filter((m) => typeof m === 'string' && m.trim()) : [];
+  const missing = rawMissing.filter((m) => typeof m === 'string' && m.trim());
   const down = downgradeUncertain(event, { uncertain, missing });
   const v = validateEvent(state, event);
   return {
