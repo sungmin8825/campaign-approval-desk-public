@@ -1,7 +1,7 @@
 // 자유 문장 → 구조화 사건(미리보기). AI 는 해석만 하고, 반영은 사람이 확인해야 한다.
 // 결재(decision.made)는 해석 대상이 아니다 — 결재는 결재함에서 권한자가 직접 한다.
 const { validateEvent } = require('../workflow/validate');
-const { ASSUMPTION_INFO, ALTERNATIVES, DEFAULT_POLICY, ROLE_LABEL } = require('../engine/policy');
+const { ASSUMPTION_INFO, ALTERNATIVES, DEFAULT_POLICY, ROLE_LABEL, HORIZON } = require('../engine/policy');
 const { GAPS } = require('../workflow/tasks');
 
 const PARSABLE = ['finance.reforecast', 'external.reply', 'plan.corrected', 'policy.changed', 'assumption.changed', 'gap.answered', 'performance.corrected', 'cost.changed', 'clock.advanced', 'bundle.resubmitted', 'opinion.added'];
@@ -22,23 +22,23 @@ const PARSE_SCHEMA = {
 };
 
 const SHAPES = `사건 종류와 payload 모양(JSON):
-- finance.reforecast(재무 재전망): 항상 {"changes":[변경, ...]} 로 감싼다. 변경은 {"kind":"terms_change","channelId":"CH-03","fromDays":90,"toDays":120,"label":"..."} 또는 {"kind":"outflow"|"inflow","date":"YYYY-MM-DD","amountKrw":정수,"label":"...","source":"finance"|"operating"|"group_support","certainty":"confirmed"|"unconfirmed"} 또는 특정 매출채권 만기 변경 {"kind":"ar_shift","arIds":["MAR-nnnn",...],"toDate":"YYYY-MM-DD","label":"...","certainty":"confirmed"|"unconfirmed"} (채권 ID 는 아래 매출채권 목록에서 고른다)
-- external.reply(외부 회신): {"target":"CT-INF-001" 또는 "PLAN-nnn","reply":"accept"|"reject"|"counter"|"no_reply","terms":{"fixedFeeKrw":정수}(역제안일 때)}
-- plan.corrected(기안 정정): {"planId":"PLAN-nnn","settlement_date":"YYYY-MM-DD"?,"requested_budget_krw":정수?,"note":"..."}
+- finance.reforecast(재무 재전망): 항상 {"changes":[변경, ...]} 로 감싼다. 모든 변경에 certainty("confirmed"|"unconfirmed")를 반드시 넣는다. 변경은 결제조건 변경 {"kind":"terms_change","channelId":"CH-03","fromDays":현재 결제 일수,"toDays":새 일수,"label":"...","certainty":"confirmed"|"unconfirmed"} (fromDays 는 그 채널 채권의 현재 조건 — LC-0001(CH-03) 은 이미 90일) 또는 {"kind":"outflow"|"inflow","date":"YYYY-MM-DD","amountKrw":정수,"label":"...","source":"finance"|"operating"|"group_support","certainty":"confirmed"|"unconfirmed"} (date 는 전망 기간 ${HORIZON.start}~${HORIZON.end} 안만, source 는 셋 중 하나이거나 생략) 또는 특정 매출채권 만기 변경 {"kind":"ar_shift","arIds":["MAR-nnnn",...],"toDate":"YYYY-MM-DD","label":"...","certainty":"confirmed"|"unconfirmed"} (채권 ID 는 아래 매출채권 목록에서 고른다)
+- external.reply(외부 회신): {"target":"CT-INF-001" 또는 "PLAN-nnn","reply":"accept"|"reject"|"counter"|"no_reply","terms":{"fixedFeeKrw":정수}(역제안일 때)} — 계약은 협상중일 때만, 기안은 조건부 승인(conditional) 건만
+- plan.corrected(기안 정정): {"planId":"PLAN-nnn","settlement_date":"YYYY-MM-DD"?,"requested_budget_krw":정수?,"note":"..."} — 정정할 수 있는 값은 집행일·요청액뿐(확정기한·통보 기한·고정 피는 원본 제약)
 - policy.changed(정책 변경): {"key":"campaignItemLimit"|"campaignBundleLimit"|"contractLimit","value":정수,"resolved":true|false} — 이사회 결의가 명시된 경우만 resolved=true(그때 actor=group_ceo)
 - assumption.changed(가정 변경): {"key":"overdue"|"feeSchedule"|"costFeeBase","value":허용값,"confirmed":true|false}
 - gap.answered(정보 회신): {"gapId":공백ID,"answer":"...","value":허용값(overdue·feeSchedule 일 때 필수)}
 - performance.corrected(실적 정정, 가정): {"campaignId":"CMP-nnnn","extraCostKrw":정수}
 - cost.changed(비용 변경, 가정): {"country":"국내"|"일본"|"미국"|"동남아","shippingPctDelta":숫자}
 - clock.advanced(업무일 진행): {"to":"YYYY-MM-DD"}
-- bundle.resubmitted(변경 기안 재상신): {"items":[{"planId":"PLAN-nnn","requested_budget_krw":정수?}]}
+- bundle.resubmitted(변경 기안 재상신): {"items":[{"planId":"PLAN-nnn","requested_budget_krw":정수?,"settlement_date":"YYYY-MM-DD"?}]} — 결재대기·보류·거절 건 중 금액이나 집행일이 바뀐 변경안만(그대로인 건은 재상신하지 않는다), 한 기안은 한 번만
 - opinion.added(부서 의견): {"itemId":"PLAN-nnn"|"CT-INF-001","text":"..."}`;
 
 function context(state) {
   const plans = Object.entries(state.plans).map(([id, p]) => `${id} ${state.perf.byInfluencer[state.campaignInfluencer[p.campaign_id]].name} ${p.campaign_id} 요청 ${p.requested_budget_krw} 집행 ${p.settlement_date} 기한 ${p.contract_deadline} ${p.status}`).join('\n');
   const channels = state.raw.channels.map((c) => `${c.channel_id} ${c.channel_name} 파트너 ${c.partner_code} 결제 ${c.payment_terms_days}일`).join('\n');
-  const assumptions = Object.keys(ALTERNATIVES).map((k) => `${k}(${ASSUMPTION_INFO[k].label}): ${ALTERNATIVES[k].join(', ')} / 현재 ${state.assumptions[k]}`).join('\n');
-  const gaps = GAPS.map((g) => `${g.id}: ${g.title}`).join('\n');
+  const assumptions = Object.keys(ALTERNATIVES).map((k) => `${k}(${ASSUMPTION_INFO[k].label}) 확정 담당 ${ASSUMPTION_INFO[k].owner}: ${ALTERNATIVES[k].join(', ')} / 현재 ${state.assumptions[k]}`).join('\n');
+  const gaps = GAPS.map((g) => `${g.id}: ${g.title} (담당 ${g.owner})`).join('\n');
   const ar = state.raw.ar.filter((r) => r.outstanding_krw > 0).map((r) => `${r.ar_id} ${r.channel_id} 만기 ${r.due_date} 잔액 ${r.outstanding_krw}`).join('\n');
   return `업무일 ${state.bizDate}. 전속계약 CT-INF-001(혜인 INF-001, 연 28억원, 통보 기한 2026-07-17, 만료 2026-08-31) 상태 ${state.contract.status}.
 LC-0001(CH-03) 매출채권은 이미 90일 조건으로 만기가 잡혀 있다(마스터는 45일).
@@ -54,7 +54,8 @@ function prompt(text, state) {
     '2) 정보 자체의 확정 여부는 uncertain 이 아니라 값으로 표시한다: "~라고 한다", "검토 중", "요청을 받았다", "~인 것 같다" 같은 미확정 정보는 재전망이면 certainty="unconfirmed", 가정 변경이면 confirmed=false.',
     '3) 그룹(Aurora) 지원·대여는 source="group_support" 로 그대로 적는다(시스템이 stand-alone 원칙으로 판단한다).',
     '4) 결재(승인·거절)는 사건으로 만들지 않는다. 결재 요청이면 opinion.added 로 의견만 남긴다.',
-    '5) actor 는 정보를 낸 부서: 재무팀=finance, 마케팅팀=marketing, 계약 담당·에이전시 회신=contract_mgr, Masil 대표=masil_ceo, 그룹 CEO/이사회=group_ceo.',
+    '5) actor 는 그 사건을 입력할 담당 역할이다(담당이 아니면 반영되지 않는다): 재전망(finance.reforecast)=finance, 기안 정정(plan.corrected)·재상신(bundle.resubmitted)=marketing, 계약(CT-INF-001) 회신(external.reply)=contract_mgr, 기안 회신(external.reply)=marketing, 정보 회신(gap.answered)=그 공백 담당(아래 정보 공백 목록), 가정 확정(assumption.changed confirmed=true)=그 가정 담당(아래 가정 목록의 확정 담당), 정책 결의(resolved=true)=group_ceo.',
+    '   그 밖(확정 아닌 가정·결의 전 정책안·의견·실적 정정·비용 변경·업무일 진행)은 정보를 낸 부서: 재무팀=finance, 마케팅팀=marketing, 계약 담당·에이전시=contract_mgr, Masil 대표=masil_ceo, 그룹 CEO/이사회=group_ceo.',
     '6) payload_json 에는 아래 모양의 JSON 을 문자열로 넣는다. explanation 은 한국어 한두 문장.',
     SHAPES,
   ].join('\n');
@@ -76,28 +77,28 @@ function warningsFor(event) {
   return w;
 }
 
-// 불확실한 해석은 확정 사실로 반영하지 않는다: 가정·시나리오로 낮추거나, 사실을 닫는 사건이면 막는다.
-const CLOSES_FACT = new Set(['gap.answered', 'external.reply', 'plan.corrected', 'bundle.resubmitted', 'clock.advanced']);
+// 불확실하거나 빠진 정보가 있는 해석은 확정 사실로 반영하지 않는다: 가정·시나리오로 낮출 수 있는 사건은 낮추고,
+// 의견은 그대로 두고, 그 밖(정정·회신·재상신·업무일·실적·비용·정보 회신)은 반영할 수 없다.
+const DOWNGRADABLE = new Set(['assumption.changed', 'finance.reforecast', 'policy.changed', 'opinion.added']);
 function downgradeUncertain(event, { uncertain, missing }) {
   const p = event.payload && typeof event.payload === 'object' ? event.payload : {};
   const notes = [];
   const errors = [];
-  // 빠진 정보(missing)가 있으면 '확정'은 아니다 → 확정 표시만 낮춘다. 사실을 닫는 사건은 불확실할 때만 막는다.
   if (!uncertain && missing.length === 0) return { notes, errors };
+  const why = uncertain ? '해석이 불확실해서' : `빠진 정보(${missing.join(', ')})가 있어`;
   if (event.type === 'assumption.changed' && p.confirmed !== false) {
     p.confirmed = false;
-    notes.push('해석이 불확실해서 확인값이 아닌 [가정]으로 낮췄어요 — 확인되면 다시 입력해 주세요(R14 대안 유지).');
+    notes.push(`${why} 확인값이 아닌 [가정]으로 낮췄어요 — 확인되면 다시 입력해 주세요(R14 대안 유지).`);
   }
   if (event.type === 'finance.reforecast' && Array.isArray(p.changes)) {
-    if (p.changes.some((c) => c && c.certainty !== 'unconfirmed')) notes.push('해석이 불확실해서 재전망 항목을 미확정으로 낮췄어요 — 불리한 것은 시나리오로만, 유리한 것은 반영하지 않아요.');
+    if (p.changes.some((c) => c && c.certainty !== 'unconfirmed')) notes.push(`${why} 재전망 항목을 미확정으로 낮췄어요 — 불리한 것은 시나리오로만, 유리한 것은 반영하지 않아요.`);
     for (const c of p.changes) if (c && typeof c === 'object') c.certainty = 'unconfirmed';
   }
   if (event.type === 'policy.changed' && p.resolved) {
     p.resolved = false;
-    notes.push('해석이 불확실해서 결의 전 정책안(시나리오)으로 낮췄어요.');
+    notes.push(`${why} 결의 전 정책안(시나리오)으로 낮췄어요.`);
   }
-  if (event.type === 'gap.answered' && !uncertain) errors.push('회신에 빠진 정보가 있어 정보 공백을 닫을 수 없어요 — 확인된 내용만 기록해 주세요.');
-  if (uncertain && CLOSES_FACT.has(event.type)) errors.push('해석이 불확실해서 이 사건(사실을 확정하는 입력)은 반영할 수 없어요 — 빠진 정보를 채워 다시 입력해 주세요.');
+  if (!DOWNGRADABLE.has(event.type)) errors.push(`${why} 이 사건(사실을 확정하는 입력)은 반영할 수 없어요 — 빠진 정보를 채워 다시 입력해 주세요.`);
   return { notes, errors };
 }
 
@@ -123,6 +124,10 @@ async function parseEventText(text, state, { llm }) {
     payload = JSON.parse(out.payload_json || '{}');
   } catch (e) {
     return { ok: false, error: 'parse_failed', model: r.model };
+  }
+  // 허용 목록은 API 스키마에만 맡기지 않고 서버도 다시 본다(결재·AI 기록·system 은 해석 대상이 아니다).
+  if (!out || !PARSABLE.includes(out.type) || !ROLES.includes(out.actor)) {
+    return { ok: false, error: 'disallowed_type', message: '결재·AI 기록 사건이나 정해진 역할 밖 입력은 말로 반영할 수 없어요 — 결재는 결재함에서 해 주세요.', model: r.model };
   }
   const event = { type: out.type, actor: out.actor, payload: normalize(out.type, payload), sourceKind: '면접입력(AI 해석)' };
   const uncertain = Boolean(out.uncertain);

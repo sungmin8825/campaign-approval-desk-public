@@ -71,7 +71,7 @@ test('JSON 이 깨진 응답은 해석 실패로 처리', async () => {
 
 test('재전망 내용을 changes 로 감싸지 않은 응답도 정해진 모양으로 바로잡는다(운영 실측 사례)', async () => {
   const llm = reply({
-    type: 'finance.reforecast', actor: 'finance',
+    type: 'finance.reforecast', actor: 'finance', // 4회차 B4: 재전망은 재무팀만(운영 실측 응답은 masil_ceo)
     payload_json: JSON.stringify({ kind: 'inflow', date: '2026-07-25', amountKrw: 1500000000, label: '그룹 운영자금 대여', source: 'group_support', certainty: 'unconfirmed' }),
     explanation: '그룹 대여', uncertain: true, missing: [],
   });
