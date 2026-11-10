@@ -23,7 +23,7 @@ button.ghost { background: transparent; color: var(--ink); border: 1px solid var
 button.danger { background: var(--bad); }
 button.ok { background: var(--ok); }
 button.warn { background: var(--warn); }
-select, input, textarea { background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 5px 8px; }
+select, input, textarea { background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 5px 8px; max-width: 100%; }
 textarea { width: 100%; min-height: 56px; }
 .top { display: flex; flex-wrap: wrap; gap: 12px; align-items: center; justify-content: space-between; padding: 12px 16px; background: var(--panel); border-bottom: 1px solid var(--line); position: sticky; top: 0; z-index: 5; }
 .brand strong { font-size: 17px; }
@@ -42,7 +42,7 @@ main { padding: 16px; max-width: 1280px; margin: 0 auto; }
 .grid { display: grid; gap: 12px; }
 .cards { grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); }
 .two { grid-template-columns: minmax(0, 1fr) minmax(0, 1.4fr); }
-@media (max-width: 900px) { .two { grid-template-columns: 1fr; } }
+@media (max-width: 900px) { .two { grid-template-columns: minmax(0, 1fr); } }
 .card { background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius); padding: 12px 14px; }
 .card h3 { margin: 0 0 8px; font-size: 14px; }
 .card.click { cursor: pointer; }
@@ -95,3 +95,12 @@ td.num, th.num { text-align: right; font-variant-numeric: tabular-nums; }
 .mono { font-family: var(--mono); font-size: 12px; }
 details summary { cursor: pointer; color: var(--muted); }
 .empty { color: var(--muted); padding: 12px; }
+[hidden] { display: none !important; }
+.chartwrap { overflow-x: auto; }
+/* 좁은 화면: 표는 열 폭을 지키고 가로로 밀어 보기, 차트는 글자가 읽힐 크기 유지 */
+@media (max-width: 600px) {
+  main { padding: 12px; }
+  .tablewrap > table.wide { min-width: 720px; }
+  .tablewrap td b, .tablewrap td.num, .tablewrap .b { white-space: nowrap; }
+  .chartwrap .chart { min-width: 640px; }
+}
